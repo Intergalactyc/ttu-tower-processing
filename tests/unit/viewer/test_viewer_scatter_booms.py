@@ -2,6 +2,7 @@
 from types import SimpleNamespace
 
 import numpy as np
+import pyqtgraph as pg
 import pytest
 
 pytest.importorskip("pytestqt")
@@ -11,6 +12,7 @@ from PySide6.QtCore import QItemSelectionModel  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from ttu_tower.constants import HEIGHTS  # noqa: E402
+from ttu_tower.viewer import figures  # noqa: E402
 from ttu_tower.viewer.timeline import Curve  # noqa: E402
 from ttu_tower.viewer.ui import style, view_state  # noqa: E402
 from ttu_tower.viewer.ui.scatter import HEIGHT, PerBoomFit, ScatterView  # noqa: E402
@@ -225,3 +227,169 @@ def test_switching_per_boom_marks_a_fit_stale(per_boom):
     fitted = per_boom.current_entry.inputs
     per_boom.fit_per_boom.setChecked(False)
     assert per_boom._inputs() != fitted and "press Fit to refit" in per_boom.fit_status.text()
+
+
+@pytest.mark.parametrize("axis", [0, 1])
+def test_a_boom_with_no_values_at_all_is_left_out_of_per_boom_fits_and_bins(qtbot, axis):
+    """As Ri_bs at boom 1: NaN in every slot, on x or on y."""
+    data = _power_law_data()
+    first = min(EXPONENTS)
+    curve = data[axis].curves[first]
+    data[axis].curves[first] = Curve(curve.slots, np.full(curve.slots.size, np.nan))
+    view = ScatterView()
+    qtbot.addWidget(view)
+    view.set_sources(data, None)
+    view.source[2].setCurrentIndex(view.source[2].findData(HEIGHT))
+    view.mid.setChecked(True)
+    view.mid_each.setChecked(True)
+    view.fit_name.setCurrentIndex(view.fit_name.findData("power law"))
+    view.fit_per_boom.setChecked(True)
+    view.run_fit()
+    rest = {b: k for b, k in EXPONENTS.items() if b != first}
+    assert set(view.fit_result.fits) == set(rest)
+    for b, k in rest.items():
+        assert view.fit_result.fits[b].params["b"] == pytest.approx(k, rel=0.02)  # of the displayed bins
+    assert style.boom_color(first).name() not in {line["color"] for line in _curves(view)}
+    view.fit_per_boom.setChecked(False)
+    view.run_fit()
+    assert np.isfinite(view.fit_result.params["b"])
+
+
+@pytest.mark.parametrize("log_x", [False, True])
+@pytest.mark.parametrize("per_boom", [False, True])
+def test_a_drawn_hockey_stick_turns_at_its_fitted_break_however_long_the_x_span(qtbot, per_boom, log_x):
+    """x with a long tail: evenly spaced points over its span would straddle the break."""
+    x = np.concatenate([np.linspace(1.0, 200.0, 900), np.linspace(300.0, 50_000.0, 100)])
+    y = np.where(x <= 42.0, 3.0 - 0.05 * x, 0.9)
+    slots = np.arange(x.size, dtype=np.int64)
+
+    def data(key, v):
+        quantity = SimpleNamespace(key=key, title=key, kind="boom", categorical=False, extra=None)
+        return SimpleNamespace(quantity=quantity, variant="none", curves={2: Curve(slots, v), 3: Curve(slots, v)})
+    view = ScatterView()
+    qtbot.addWidget(view)
+    view.set_sources([data("a", x), data("b", y)], None)
+    view.source[2].setCurrentIndex(view.source[2].findData(HEIGHT))
+    view.log_x.setChecked(log_x)
+    view.fit_name.setCurrentIndex(view.fit_name.findData("hockey-stick"))
+    view.fit_per_boom.setChecked(per_boom)
+    view.run_fit()
+    results = list(view.fit_result.fits.values()) if per_boom else [view.fit_result]
+    curves = [line for line in view.drawn_lines if line["x"].size > 100]
+    assert len(curves) == len(results) == (2 if per_boom else 1)
+    for res, line in zip(results, curves):
+        assert res.params["VT"] == pytest.approx(42.0, rel=1e-3)
+        near = np.linspace(10.0, 100.0, 50)
+        assert np.interp(near, line["x"], line["y"]) == pytest.approx(res.func(near), abs=0.02)
+
+
+@pytest.fixture
+def binned(qtbot):
+    """x = 0..100 at one boom, y = x, with a binned line."""
+    x = np.linspace(0.0, 100.0, 1001)
+    slots = np.arange(x.size, dtype=np.int64)
+    view = ScatterView()
+    qtbot.addWidget(view)
+
+    def data(key, v):
+        quantity = SimpleNamespace(key=key, title=key, kind="boom", categorical=False, extra=None)
+        return SimpleNamespace(quantity=quantity, variant="none", curves={2: Curve(slots, v)})
+    view.set_sources([data("a", x), data("b", x + 1.0)], None)
+    view.mid.setChecked(True)
+    return view
+
+
+def _over(view, by, lo, hi):
+    view.mid_over.setCurrentIndex(view.mid_over.findData(by))
+    for w, v in zip(view.mid_lim if by == "values" else view.mid_pct, (lo, hi)):
+        w.setText(v) if by == "values" else w.setValue(v)
+
+
+def test_the_bins_are_split_over_the_limits_only(binned):
+    binned.mid_bins.setValue(4)
+    for by, lo, hi in (("values", "20", "60"), ("percentiles", 20.0, 60.0)):
+        _over(binned, by, lo, hi)
+        line, = binned.drawn_lines
+        assert line["x"] == pytest.approx([25.0, 35.0, 45.0, 55.0]) and line["y"] == pytest.approx(line["x"] + 1, abs=0.11)
+    _over(binned, "values", "20", "")  # open above: where all x ends
+    assert binned._binning[3] == pytest.approx((20.0, 99.5))
+    binned.log_x.setChecked(True)
+    _over(binned, "values", "1", "100")
+    line, = binned.drawn_lines
+    assert line["x"] == pytest.approx(10 ** np.array([0.25, 0.75, 1.25, 1.75]))
+
+
+def test_bins_of_a_width_lie_whole_within_the_limits_and_fits_follow(binned):
+    binned.mid_by.setCurrentIndex(binned.mid_by.findData("width"))
+    binned.mid_width.setText("10")
+    _over(binned, "values", "20", "60")
+    line, = binned.drawn_lines
+    assert line["x"] == pytest.approx([25.0, 35.0, 45.0, 55.0])
+    _over(binned, "values", "12", "58")
+    assert binned.drawn_lines[0]["x"] == pytest.approx([25.0, 35.0, 45.0])
+    binned.fit_name.setCurrentIndex(binned.fit_name.findData("linear"))
+    binned.run_fit()
+    assert binned.fit_result.n == 3
+    state = view_state.save(binned, binned.STATE_FIELDS)
+    binned.mid_over.setCurrentIndex(0)
+    assert binned.drawn_lines[0]["x"].size > 4
+    view_state.restore(binned, state, binned.STATE_FIELDS)
+    assert binned._binning[3] == (12.0, 58.0)
+
+
+@pytest.mark.parametrize("lo, hi, why", [("60", "20", "limits"), ("x", "20", "limits"), ("21", "29", "no whole bin")])
+def test_limits_that_leave_no_bins_say_so_and_are_not_ignored_by_a_fit(binned, lo, hi, why):
+    binned.mid_by.setCurrentIndex(binned.mid_by.findData("width"))
+    binned.mid_width.setText("10")
+    _over(binned, "values", lo, hi)
+    assert not binned.drawn_lines and why in binned.stats.text()
+    binned.fit_name.setCurrentIndex(binned.fit_name.findData("linear"))
+    binned.run_fit()
+    assert binned.fit_result is None and why in binned.fit_status.text()
+
+
+def _view(view):
+    return np.array(view.plot.getPlotItem().getViewBox().viewRange())
+
+
+def test_without_auto_resize_the_zoom_stays_until_an_axis_shows_something_else(binned):
+    framed = _view(binned)
+    binned.auto_axes.setChecked(False)
+    binned.plot.setRange(xRange=(10.0, 20.0), yRange=(11.0, 30.0), padding=0)
+    zoomed = _view(binned)
+    binned.mid_bins.setValue(7)
+    binned.fit_name.setCurrentIndex(binned.fit_name.findData("linear"))
+    binned.run_fit()
+    _over(binned, "values", "20", "60")
+    assert binned.fit_result is not None and _view(binned) == pytest.approx(zoomed)
+    binned.plot.getPlotItem().getViewBox().enableAutoRange()  # pyqtgraph's own "A" button
+    binned.plot.setRange(xRange=(10.0, 20.0), yRange=(11.0, 30.0), padding=0)
+    binned.trend.setChecked(True)
+    assert _view(binned) == pytest.approx(zoomed)
+
+    binned.log_x.setChecked(True)  # x alone is framed anew
+    after = _view(binned)
+    assert after[0][1] < 2.5 and after[1] == pytest.approx(zoomed[1])
+    binned.log_x.setChecked(False)
+    binned.auto_axes.setChecked(True)
+    assert _view(binned) == pytest.approx(framed, rel=0.05, abs=0.5)
+
+
+def test_lines_only_hides_the_data_but_not_what_is_computed_from_it(binned, tmp_path):
+    def scatters():
+        return [i for i in binned.plot.getPlotItem().items if isinstance(i, pg.ScatterPlotItem)]
+    binned.set_selection(np.arange(5))
+    before, stats = binned.drawn_lines[0], binned.stats.text()
+    assert len(scatters()) == 2 and binned.figure_spec()[1]["groups"]  # the points and the rings
+    binned.display.setCurrentIndex(binned.display.findData("lines only"))
+    assert not scatters() and binned.stats.text() == stats and not binned.ring.isEnabled()
+    assert np.array_equal(binned.drawn_lines[0]["y"], before["y"])
+    picked = []
+    binned.brushed.connect(lambda *a: picked.append(a))
+    binned._on_lasso(np.array([0, 100, 100, 0.0]), np.array([0, 0, 200, 200.0]), "replace")
+    assert not picked
+    kind, spec = binned.figure_spec()
+    assert spec["groups"] == [] and spec["selected"] is None and len(spec["lines"]) == 1
+    figures.save(figures.render(kind, spec, (6, 4)), tmp_path / "scatter.png", dpi=60)
+    binned.display.setCurrentIndex(0)
+    assert len(scatters()) == 2

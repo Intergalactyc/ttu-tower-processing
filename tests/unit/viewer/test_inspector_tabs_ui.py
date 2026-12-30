@@ -63,7 +63,7 @@ def test_profile_tab_ghosts_the_filtered_boom_and_switches_boom_on_click(window,
     inspector = _inspect(window, qtbot, "profile")
     profile = inspector.profile
     qtbot.waitUntil(lambda: bool(profile.plots), timeout=60_000)
-    assert len(profile.plots) == 18 and {"tke", "zeta", "uw", "ils_u", "theta_star", "n2", "rig", "rif"} <= set(profile.plots)
+    assert len(profile.plots) == 19 and {"ribs", "tke", "zeta", "uw", "ils_u", "theta_star", "n2", "rig", "rif"} <= set(profile.plots)
     assert all(profile.points[k]["value"].notna().any() for k in ("uw", "ils_u"))
     points = profile.points["sigma_w"].set_index("boom")
     assert points.loc[SPIKY_BOOM, "filtered"]
@@ -84,7 +84,7 @@ def test_profile_tab_adds_a_profile_of_any_per_boom_quantity(window, qtbot):
     profile.add_extra()
     profile.add_extra("boom_final|ustar|", "")  # follows the inspector's variant
     qtbot.waitUntil(lambda: {"extra:0", "extra:1"} <= set(profile.points) and _idle(window), timeout=60_000)
-    assert len(profile.plots) == 20 and profile.chip_flow.count() == 2
+    assert len(profile.plots) == 21 and profile.chip_flow.count() == 2
     for extra, built_in in (("extra:0", "ws"), ("extra:1", "ustar")):
         got = profile.points[extra].set_index("boom")["value"]
         want = profile.points[built_in].set_index("boom")["value"]
@@ -93,7 +93,7 @@ def test_profile_tab_adds_a_profile_of_any_per_boom_quantity(window, qtbot):
 
     profile.remove_extra(0)
     qtbot.waitUntil(lambda: "extra:0" in profile.points and _idle(window), timeout=60_000)
-    assert profile.extras == [("boom_final|ustar|", "")] and len(profile.plots) == 19
+    assert profile.extras == [("boom_final|ustar|", "")] and len(profile.plots) == 20
 
 
 def test_whatif_tab_reproduces_the_run_then_follows_an_edit(window, qtbot):

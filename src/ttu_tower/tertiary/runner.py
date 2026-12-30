@@ -125,7 +125,8 @@ def filtered_tables(primary: dict[str, pd.DataFrame], secondary: dict[str, pd.Da
     candidate = filtering.build_candidate(primary["means"], secondary["slow"], secondary["boom_stats"])
     boom_final = filtering.apply(candidate, fail_keys)
     grads = gradients.gradients(boom_final, cfg.files.booms, cfg.tertiary.gradients.stencils)
-    boom_final = pd.concat([boom_final, grads], ignore_index=True)
+    ribs = multiboom.surface_rib(boom_final, cfg.files.booms)
+    boom_final = pd.concat([boom_final, grads, ribs], ignore_index=True)
     boom_labels_final = filtering.apply_to_labels(secondary["boom_labels"], fail_keys)
 
     pairs = multiboom.multiboom(boom_final, cfg.files.booms, cfg.tertiary.veer_reference_boom)

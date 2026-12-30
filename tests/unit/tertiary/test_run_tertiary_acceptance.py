@@ -95,6 +95,9 @@ def test_run_tertiary_end_to_end(tmp_path, monkeypatch, raw_dir):
     assert not unmapped, f"no QUANTITY_GROUPS entry for: {unmapped}"
     # the gradient products, under both default stencils
     assert {"rig", "rig_log", "n2", "rif", "prandtl_log", "phi_h_v"} <= set(boom_final["variable"].unique())
+    ribs = boom_final[boom_final["variable"] == "ribs"]
+    assert set(ribs["boom"]) == set(cfg.files.booms) and not ribs.duplicated(["slot", "boom"]).any()
+    assert ribs.loc[ribs["boom"] == 1, "value"].isna().all() and ribs.loc[ribs["boom"] != 1, "value"].notna().any()
 
     tau_final = tables["tau_final"]
     assert set(tau_final["variant"].unique()) == {"mrd", "mrd_unexcised", "naive"}

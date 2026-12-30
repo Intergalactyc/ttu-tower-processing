@@ -6,7 +6,7 @@ from ttu_tower.constants import HEIGHTS, SITE_ELEVATION, SITE_LATITUDE
 from ttu_tower.math.polar import vector_to_bearing
 from ttu_tower.physics.earth import local_gravity
 from ttu_tower.physics.richardson import bulk_richardson_number
-from ttu_tower.tertiary.multiboom import multiboom
+from ttu_tower.tertiary.multiboom import multiboom, surface_rib
 
 _SLOT = 5
 
@@ -74,3 +74,30 @@ def test_filtered_boom_gives_nan_rib_for_every_pair_containing_it():
     assert involving_1["value"].isna().all()
     not_involving_1 = result[(result["boom"] == 2) & (result["boom2"] == 3) & (result["variable"] == "rib")]
     assert not not_involving_1["value"].isna().any()
+
+
+def _surface_rows(slot, vpt1=290.0):
+    rows = []
+    for boom, ue, vn, vpt in ((1, 2.0, 0.0, vpt1), (2, 3.0, 4.0, 291.0), (4, 6.0, 8.0, 294.0)):
+        rows += [_none_row(slot, boom, "ue", ue), _none_row(slot, boom, "vn", vn),
+                 _none_row(slot, boom, "vpt", vpt, stat=None)]
+    return rows
+
+
+def test_surface_rib_is_the_formula_and_nan_at_boom_1():
+    out = surface_rib(pd.DataFrame(_surface_rows(_SLOT)), [1, 2, 4])
+    assert set(out["variable"]) == {"ribs"} and set(out["variant"]) == {"none"} and out["stat"].isna().all()
+    value = out.set_index("boom")["value"]
+    assert list(value.index) == [1, 2, 4] and np.isnan(value[1])
+    for boom, vpt, speed in ((2, 291.0, 5.0), (4, 294.0, 10.0)):
+        g = local_gravity(SITE_LATITUDE, SITE_ELEVATION + HEIGHTS[boom])
+        assert value[boom] == pytest.approx(g / ((vpt + 290.0) / 2) * HEIGHTS[boom] * (vpt - 290.0) / speed**2)
+
+
+def test_surface_rib_without_boom_1_is_nan():
+    filtered = surface_rib(pd.DataFrame(_surface_rows(_SLOT, vpt1=np.nan) + _surface_rows(_SLOT + 1)), [1, 2, 4])
+    assert filtered[filtered["slot"] == _SLOT]["value"].isna().all()
+    assert filtered[filtered["slot"] == _SLOT + 1]["value"].notna().sum() == 2
+    rows = pd.DataFrame(_surface_rows(_SLOT))
+    out = surface_rib(rows[rows["boom"] != 1], [2, 4])
+    assert list(out["boom"]) == [2, 4] and out["value"].isna().all()

@@ -1761,6 +1761,21 @@ viewed interval or the whole period like the others.
     (a side of 0 as −x, |x|; log bins in log10 on screen), and a category when its bars overlap
     the band.
   - The result joins the shared selection, like any brush. The brush box is saved in views.
+- **Scatter: "lines only", 2026-12-30.** Beside points and density: the data (and the selection's rings) aren't
+  drawn, here or in an exported figure, and can't be lassoed. Lines, fits and statistics are unchanged.
+- **Scatter: bin limits, keeping the zoom, 2026-12-30.**
+  - "bins over" (shown with the binned line): all x (its 0.5th to 99.5th percentiles, as before), or
+    between limits given as values (a blank end is where "all x" ends) or percentiles of the x shown. A number of bins is
+    split over that range. Of the bins of a fixed width, only those entirely within the limits are
+    kept. Fits "as displayed" and the RMSE over the displayed bins use the same bins.
+  - "auto-resize axes" (on by default) frames the points at every redraw. Off, the zoom and pan stay;
+    an axis is framed anew only when its quantity, log scale or side of 0 on a log axis changes.
+- **Scatter: fit curves drawn like the overlay, 2026-12-30.** Sampled finer where they bend, and at a
+  fitted break exactly. 200 even points over a long-tailed x (1/Ri) drew a hockey stick's corner
+  well away from its VT; the fit itself was right.
+- **Surface-based Ri_bs, 2026-12-30.** Tertiary's `ribs` (output-schema.md §5.1) is an ordinary boom
+  quantity, under Stability, and a Profile-tab plot. Boom 1 is always NaN: it has no points, and
+  fits by boom cover the other booms.
 - **Scatter: bin percentiles, bin widths, hockey stick, 2026-12-30.**
   - The binned line and a fit's own bins take the 25th or 75th percentile of y, besides the
     median and mean.

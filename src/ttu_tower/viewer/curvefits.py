@@ -43,6 +43,7 @@ class FitOptions:
     pct_y: tuple[float, float] | None = None
     bin_count: int | None = None  # fit to binned centres instead of the raw points
     bin_width: float | None = None  # or bins this wide in x's units, edges at its multiples (then bin_count is unused)
+    bin_whole: bool = False  # of the bins of a width, only those entirely within bin_range
     bin_method: str = "mean"  # one of BIN_STATS
     bin_min_count: int = 1
     bin_log: bool = False  # bins equal in log x (only positive x is binned)
@@ -54,34 +55,42 @@ class FitOptions:
         return bool(self.bin_count) or self.bin_width is not None
 
 
-def _width_edges(lo: float, hi: float, width: float) -> np.ndarray:
-    """Edges at the multiples of `width` that cover [lo, hi]."""
+def _width_edges(lo: float, hi: float, width: float, whole: bool = False) -> np.ndarray:
+    """Edges at the multiples of `width` that cover [lo, hi]; with `whole`, only of the bins entirely within it."""
     if not (np.isfinite(width) and width > 0):
         raise ValueError("the bin width must be a number above 0")
     if (hi - lo) / width > MAX_BINS:
         raise ValueError(f"a bin width of {width:g} gives over {MAX_BINS} bins; use a wider one")
+    if whole:
+        first, last = np.ceil(lo / width - 1e-9), np.floor(hi / width + 1e-9)
+        if last <= first:
+            raise ValueError(f"no whole bin {width:g} wide between the limits {lo:g} and {hi:g}")
+        return width * np.arange(first, last + 1)
     return width * np.arange(np.floor(lo / width), np.floor(hi / width) + 2)
 
 
 def bin_average(x, y, bin_count: int | None, method: str = "mean", bin_range=None, min_count: int = 1,
-                log: bool = False, width: float | None = None):
+                log: bool = False, width: float | None = None, whole: bool = False):
     """Centres and the `method` (of BIN_STATS) of y in `bin_count` equal x bins
     (sparse bins dropped); with `log`, bins equal in log x with geometric
     centres, over the positive x only. With `width`, bins that wide in x
-    instead, edges at its multiples (`bin_count` and `log` unused).
+    instead, edges at its multiples (`bin_count` and `log` unused; `whole`: only those
+    entirely within `bin_range`).
     """
     log = log and width is None
     x, y = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
     if log:
         keep = x > 0
         x, y = x[keep], y[keep]
+    if bin_range is not None and not bin_range[0] <= bin_range[1]:
+        raise ValueError("the bins' limits must be numbers, the lower one first")
     if x.size == 0:
         return np.empty(0), np.empty(0)
     lo, hi = bin_range if bin_range is not None else (np.nanmin(x), np.nanmax(x))
     if width is not None:
-        edges = _width_edges(lo, hi, width)
+        edges = _width_edges(lo, hi, width, whole)
     elif log:
-        lo = max(lo, np.nanmin(x))
+        lo = lo if lo > 0 else np.nanmin(x)
         edges = np.geomspace(lo, hi, bin_count + 1) if hi > lo else np.array([lo, lo * 1.0001])
     else:
         edges = np.linspace(lo, hi, bin_count + 1)
@@ -105,7 +114,7 @@ def prepare(x, y, opts: FitOptions) -> tuple[np.ndarray, np.ndarray]:
             x, y = x[keep], y[keep]
     if opts.binned:
         x, y = bin_average(x, y, opts.bin_count, opts.bin_method, bin_range=opts.bin_range,
-                           min_count=opts.bin_min_count, log=opts.bin_log, width=opts.bin_width)
+                           min_count=opts.bin_min_count, log=opts.bin_log, width=opts.bin_width, whole=opts.bin_whole)
     return x, y
 
 

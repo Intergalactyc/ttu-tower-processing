@@ -40,6 +40,7 @@ PROFILE_QUANTITIES = (
     ProfileQuantity("theta_star", "θ*", "K", "theta_star", None, True),
     ProfileQuantity("n2", "N²", "1/s²", "n2", None, False),
     ProfileQuantity("rig", "Ri_g", "", "rig", None, False),
+    ProfileQuantity("ribs", "Ri_bs", "", "ribs", None, False),
     ProfileQuantity("rif", "Ri_f", "", "rif", None, True),
     ProfileQuantity("ils_u", "ILS u", "m", "ils_u", None, True),
 )

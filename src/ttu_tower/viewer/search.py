@@ -47,6 +47,7 @@ _NAMES = {
     "dws_dz": "wind speed gradient wind shear", "shear": "wind shear vector",
     "n2": "brunt-väisälä buoyancy frequency squared", "rig": "gradient richardson number",
     "rif": "flux richardson number", "rib": "bulk richardson number",
+    "ribs": "surface-based bulk richardson number",
     "km": "eddy viscosity momentum diffusivity", "kh": "eddy diffusivity heat diffusivity",
     "prandtl": "turbulent prandtl number","its": "integral time scale", "ils": "integral length scale",
     "alpha": "wind shear exponent power law", "gamma": "turbulence intensity exponent power law",

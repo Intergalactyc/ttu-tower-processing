@@ -48,8 +48,9 @@ QUANTITY_GROUPS: dict[str, str] = {
     "t": "t", "rh": "rh", "p": "p",
     # vpt group: thermodynamic quantities needing all three slow sensors.
     "es": "vpt", "e": "vpt", "r": "vpt", "q": "vpt", "td": "vpt", "pt": "vpt", "vt": "vpt", "vpt": "vpt",
-    # computed after filtering from already-filtered values (gradients.py), under every
+    # computed after filtering from already-filtered values (multiboom.surface_rib; gradients.py), the latter under every
     # stencil's name; listed for the family a filtered input would come from, never filtered themselves.
+    "ribs": "vpt",
     **{n: gradients.GROUPS[gradients.split(n)[0]] for n in gradients.all_names()},
 }
 

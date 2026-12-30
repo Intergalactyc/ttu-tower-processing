@@ -449,6 +449,13 @@ Profile products (`variant = none`):
 | `n2` | N² = g/θv · dθv/dz (1/s²); θv the boom's own slow-sensor `vpt` (as in ζ), g local at z_b |
 | `rig` | Ri_g = N²/`shear`² |
 
+Surface-based bulk Richardson number (`variant = none`, stat null, no stencil;
+`tertiary/multiboom.py`, also from the filtered values):
+
+| variable | Definition |
+|---|---|
+| `ribs` | Ri_bs = (g/θ̄v) z_b (θv,b − θv,1)/U_b²: θv the slow-sensor `vpt` at booms b and 1, θ̄v their mean, U_b = \|(ue, vn) mean\| at b, z_b its height above ground, g local at z_b. Unlike `rib` (1, b), the wind is taken as 0 at the ground. Undefined at boom 1, whose rows are NaN (so `wide` has no `ribs_b1`); NaN everywhere in a slot where boom 1's `vpt` was filtered |
+
 Flux products (each flux variant):
 
 | variable | Definition |

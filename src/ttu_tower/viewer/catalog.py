@@ -62,7 +62,7 @@ _META: dict[str, tuple[str, str, str]] = {
     "aniso_phi": ("Turbulence", "anisotropy φ", "deg"), "aniso_x": ("Turbulence", "anisotropy map x", ""),
     "aniso_y": ("Turbulence", "anisotropy map y", ""), "w_ratio": ("QC", "w/ws (tilt)", ""),
     "momentum": ("QC", "momentum family", ""), "heat": ("QC", "heat family", ""), "its_vpts": ("QC", "ITS θv blocks", ""),
-    "rib": ("Stability", "Ri_b", ""), "veer": ("Stability", "veer", "deg"),
+    "rib": ("Stability", "Ri_b", ""), "ribs": ("Stability", "Ri_bs (surface-based)", ""), "veer": ("Stability", "veer", "deg"),
     "alpha": ("Profile fits", "α (ws power law)", ""), "loglaw": ("Profile fits", "log-law fit", ""), "gamma": ("Profile fits", "γ (TI power law)", ""),
     "wdgamma": ("Profile fits", "γ (wd std power law)", ""), "loglaw_ustar": ("Profile fits", "log-law u*", "m/s"),
     "loglaw_z0": ("Profile fits", "log-law z0", "m"), "loglaw_z0_constrained": ("Profile fits", "log-law z0 (u* fixed)", "m"),

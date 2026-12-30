@@ -282,6 +282,10 @@ def test_time_axis_labels_are_in_the_run_timezone(window):
 
 def test_inspect_from_a_typed_time(window, qtbot):
     k = 3 * FAULT_HALF_HOUR + 1
+    window.goto.setText("")
+    window._on_inspect_goto()
+    window._on_goto()
+    assert not window.inspectors and "can't read that time" in window.statusBar().currentMessage()
     window.goto.setText(f"{slot_to_time(k).tz_convert(window.run.timezone):%Y-%m-%d %H:%M}")
     window.goto_boom.setCurrentIndex(window.goto_boom.findData(1))
     window._on_inspect_goto()

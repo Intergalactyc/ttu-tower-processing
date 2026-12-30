@@ -9,7 +9,7 @@ from PySide6.QtCore import Qt  # noqa: E402
 import pyqtgraph as pg  # noqa: E402
 
 from ttu_tower.constants import HEIGHTS  # noqa: E402
-from ttu_tower.viewer import figures  # noqa: E402
+from ttu_tower.viewer import curvefits, figures  # noqa: E402
 from ttu_tower.viewer.run import RunHandle  # noqa: E402
 from ttu_tower.viewer.timeaxis import slot_to_unix  # noqa: E402
 from ttu_tower.viewer.ui import view_state  # noqa: E402
@@ -1014,6 +1014,26 @@ def test_scatter_log_axes_show_the_values_themselves(window, qtbot):
     assert scatter._options().bin_log == scatter.fit_bin_log.isEnabled()
 
 
+def test_a_zoomed_distribution_reframes_when_its_axis_turns_log(window, qtbot):
+    window.panels[0].select("boom_final|ws|mean", "none", tuple(FULL_BOOMS))
+    qtbot.waitUntil(lambda: _idle(window) and window.datas[0].quantity.key == "boom_final|ws|mean", timeout=60_000)
+    window.right_tabs.setCurrentWidget(window.dist_tab)
+    window.full_period.setChecked(True)
+    dist = window.dists[0]
+    vb = dist.plot.getPlotItem().getViewBox()
+    dist.plot.setXRange(300, 900, padding=0)
+    dist.bin_count.setValue(25)
+    assert vb.viewRange()[0] == pytest.approx([300, 900])  # the same axis: a zoom is kept
+    dist.log_bins.setChecked(True)
+    vb.updateAutoRange()
+    lo, hi = vb.viewRange()[0]
+    assert dist._log and lo <= np.log10(dist._edges[0]) and np.log10(dist._edges[-1]) <= hi < 10
+    dist.plot.setXRange(0, 1, padding=0)
+    dist.log_bins.setChecked(False)
+    vb.updateAutoRange()
+    assert vb.viewRange()[0][1] >= dist._edges[-1]
+
+
 def test_distributions_show_one_side_of_zero_or_absolute_values(window, qtbot):
     window.full_period.setChecked(True)
     dist = window.dists[0]
@@ -1662,6 +1682,73 @@ def test_a_fit_in_ln_y_is_relative_and_both_fits_score_in_ln_y(window, qtbot):
     assert not scatter.fit_errors.isEnabled() and "always fitted in ln y" in scatter.fit_errors.toolTip()
     scatter.current_entry.spec = scatter._spec_from_form()
     assert scatter._options().errors == "ln y" and "errors in ln y" not in scatter._describe(scatter.current_entry)
+
+
+def test_a_fit_takes_bins_of_a_fixed_width_and_quartiles(window, qtbot):
+    scatter = _wind_and_ustar(window, qtbot)
+    scatter.mid.setChecked(True)
+    for method in ("25th percentile", "75th percentile"):
+        scatter.mid_method.setCurrentText(method)
+        assert scatter._binning[1] == method
+    assert scatter._options().bin_method == "75th percentile"  # as displayed
+
+    scatter.fit_shown_bins.setChecked(False)
+    scatter.fit_bin_by.setCurrentIndex(scatter.fit_bin_by.findData("width"))
+    assert scatter.fit_bins.isHidden() and not scatter.fit_bin_width.isHidden()
+    assert not scatter.fit_bin_log.isEnabled() and scatter.fit_min_count.isEnabled()
+    scatter.fit_bin_method.setCurrentText("25th percentile")
+    scatter.fit_name.setCurrentIndex(scatter.fit_name.findData("linear"))
+    scatter.run_fit()  # no width yet
+    qtbot.waitUntil(lambda: not scatter._fitting and "bin width" in scatter.fit_status.text(), timeout=60_000)
+    x = scatter._shown()[1]
+    width = float(np.ptp(x)) / 5
+    scatter.fit_bin_width.setText(repr(width))
+    scatter.run_fit()
+    qtbot.waitUntil(lambda: scatter.fit_result is not None and not scatter._fitting, timeout=60_000)
+    assert scatter.fit_inputs[1].bin_width == width and scatter.fit_inputs[1].bin_method == "25th percentile"
+    assert scatter.fit_result.n <= 7 and "bins" in scatter.fit_status.text() and "wide" in scatter.fit_list.item(0).text()
+
+    state = view_state.save(scatter, scatter.STATE_FIELDS)
+    scatter.fit_bin_by.setCurrentIndex(0)
+    scatter.fit_bin_width.setText("")
+    view_state.restore(scatter, state, scatter.STATE_FIELDS)
+    assert scatter._options().bin_width == width and scatter.fits[0].spec.bin_by == "width"
+
+
+def test_the_binned_line_takes_a_fixed_width_and_splits_by_boom(window, qtbot):
+    scatter = _wind_and_ustar(window, qtbot)
+    scatter.mid.setChecked(True)
+    assert not scatter.mid_each.isEnabled()  # one boom's points
+    scatter.source[2].setCurrentIndex(scatter.source[2].findData(3))  # every boom
+    assert scatter.mid_each.isEnabled() and len(scatter.drawn_lines) == 1
+    scatter.mid_by.setCurrentIndex(scatter.mid_by.findData("width"))
+    assert scatter.mid_bins.isHidden() and not scatter.mid_width.isHidden()
+    assert not scatter.drawn_lines and "bin width" in scatter.stats.text()  # none typed yet
+    x, y = scatter._shown()[1:]
+    width = float(np.ptp(x)) / 6
+    scatter.mid_width.setText(repr(width))
+    pooled, = scatter.drawn_lines
+    assert np.allclose(np.mod(pooled["x"] / width, 1.0), 0.5)  # centres of bins with edges at the multiples
+
+    scatter.mid_each.setChecked(True)
+    booms = scatter._drawn_members
+    assert len(scatter.drawn_lines) == len(set(booms.tolist())) == len(FULL_BOOMS)
+    span = scatter._binning[3]
+    for b, line in zip(sorted(FULL_BOOMS, key=HEIGHTS.get), scatter.drawn_lines):
+        want = curvefits.bin_average(x[booms == b], y[booms == b], None, "median", bin_range=span, width=width)
+        assert np.allclose(line["x"], want[0]) and np.allclose(line["y"], want[1]) and f"b{b} " in line["label"]
+
+    scatter.fit_name.setCurrentIndex(scatter.fit_name.findData("linear"))
+    scatter.run_fit()  # over every boom: the bins as displayed, together
+    qtbot.waitUntil(lambda: scatter.fit_result is not None and not scatter._fitting, timeout=20_000)
+    assert scatter.fit_inputs[1].bin_width == width and scatter.fit_result.n == pooled["x"].size
+    assert "booms together" in scatter.fit_list.item(0).text()
+
+    state = view_state.save(scatter, scatter.STATE_FIELDS)
+    scatter.mid_each.setChecked(False)
+    scatter.mid_by.setCurrentIndex(0)
+    view_state.restore(scatter, state, scatter.STATE_FIELDS)
+    assert scatter.mid_split() and scatter._binning[4] == width
 
 
 def test_fits_take_the_displayed_bins_and_score_alike_with_the_overlay(window, qtbot):

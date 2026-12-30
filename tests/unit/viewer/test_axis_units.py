@@ -47,3 +47,11 @@ def test_fixed_ticks_and_unlabelled_axes_are_never_scaled(qtbot):
     assert "×10" not in w.getAxis("bottom").labelString() and w.getAxis("bottom").autoSIPrefixScale == 1.0
     w.setYRange(0.0, 1e-6, padding=0)  # the left axis has no label to carry a factor
     assert w.getAxis("left").autoSIPrefixScale == 1.0
+
+
+def test_a_log_axis_far_out_of_range_labels_without_overflowing(qtbot):
+    from ttu_tower.viewer.ui.axes import Log10Axis
+    axis = Log10Axis(orientation="bottom")
+    for lo, hi in ((-5000.0, 5000.0), (300.0, 900.0), (850.0, 900.0), (307.5, 308.9)):
+        for spacing, values in axis.tickValues(lo, hi, 400):
+            assert len(axis.tickStrings(values, 1.0, spacing)) == len(values)

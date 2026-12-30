@@ -253,6 +253,7 @@ class DistributionView(QWidget):
         self.selection = np.empty(0, dtype=np.int64)
         self._stats: dict = {}  # part ("all", or "rest" and "selected") -> summary frame
         self._log = False
+        self._framed = None  # (quantity key, log axis) the view's range was for
         self._edges = np.linspace(0.0, 1.0, 2)
         self._fit_choices(False)
         self._size_table()
@@ -469,6 +470,9 @@ class DistributionView(QWidget):
             parts = {"rest": self.split_values(False), "selected": self.split_values(True)}
         else:
             parts = {showing if single else "all": values}
+        if self._framed != (q.key, self._log):  # a zoom is kept only while it means the same: a linear one overflows as log
+            self._framed = (q.key, self._log)
+            self.plot.enableAutoRange()
         self._stats = {part: self._summary_frame(v, q.categorical, q.circular) for part, v in parts.items()}
         self._show_tables()
         self._start_fits(parts, q)

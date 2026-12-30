@@ -100,6 +100,19 @@ class LassoViewBox(pg.ViewBox):
             self.lasso(px, py, mode)
 
 
+_WIDTH_TIP = ("each bin's width in x's units (e.g. 0.25 for 0.25 m/s of wind speed); the edges fall at its "
+              "multiples (0, 0.25, 0.5, …)")
+
+
+def _bin_width(text: str) -> float:
+    """A bin width as typed; 0 (which binning refuses, saying why) where it isn't a number."""
+    try:
+        width = float(text)
+    except ValueError:
+        return 0.0
+    return width if np.isfinite(width) else 0.0
+
+
 @dataclass
 class FitSpec:
     """One fit's curve and options."""
@@ -115,6 +128,8 @@ class FitSpec:
     errors: str = "y"  # least squares in "y" or "ln y" (relative), unless the curve has its own
     per_boom: bool = False  # by boom height: fitted to each boom's points separately
     boom_curves: bool = True  # draw every boom's curve (else only the booms picked in the table)
+    bin_by: str = "count"  # its own bins: "count" (how many: `bins`) or "width" (`bin_width`)
+    bin_width: str = ""  # in x's units, as typed
 
 
 @dataclass
@@ -205,8 +220,9 @@ class ScatterView(QWidget):
     STATE_FIELDS = ("source.0", "member.0", "source.1", "member.1", "source.2", "z_quantity", "z_variant", "member.2",
                     "boom_mode.0", "boom_mode.1",
                     "display", "color_by", "log_x", "sides.x", "log_y", "sides.y", "log_z", "sides.z", "z_map",
-                    "points_shown", "ring", "only_class", "trend", "mid", "mid_method", "mid_bins", "unit", "pct.0", "pct.1",
-                    "pct_show", "fit_bins", "fit_bin_method", "fit_bin_log", "fit_min_count", "fit_shown_bins",
+                    "points_shown", "ring", "only_class", "trend", "mid", "mid_method", "mid_by",
+                    "mid_bins", "mid_width", "mid_each", "unit", "pct.0", "pct.1",
+                    "pct_show", "fit_bin_by", "fit_bins", "fit_bin_width", "fit_bin_method", "fit_bin_log", "fit_min_count", "fit_shown_bins",
                     "fit_errors", "fit_per_boom", "fit_boom_curves",
                     "fit_name", "fit_auto",
                     "fit_settings", "fit_subset", "fits_state", "overlay", "overlay_on",
@@ -229,7 +245,7 @@ class ScatterView(QWidget):
         self.x = self.y = self.z = np.empty(0)
         self.point_member = None  # each point's boom, by height
         self.empty_reason = None
-        self._binning = None  # the binned line's (count, method, log, (lo, hi)), None while it's off
+        self._binning = None  # the binned line's (count, method, log, (lo, hi), width or None), None while it's off
         self.fits: list[FitEntry] = [FitEntry(FitSpec(), _FIT)]
         self.current = 0  # the fit the form edits
         self._pending: set[int] = set()  # fits being fitted
@@ -317,11 +333,26 @@ class ScatterView(QWidget):
             self.sides[axis] = side
         self.trend, self.mid, self.unit = QCheckBox("trend (linear)"), QCheckBox("binned"), QCheckBox("y = x")
         self.mid_method = QComboBox()
-        self.mid_method.addItems(["median", "mean"])
+        self.mid_method.addItems(list(curvefits.BIN_STATS))
+        self.mid_method.setToolTip("the value of y drawn for each bin")
+        self.mid_by = QComboBox()
+        self.mid_by.addItem("number", "count")
+        self.mid_by.addItem("width", "width")
+        self.mid_by.setToolTip("the bins: so many over the x span (equal in log x on a log axis), or each of a fixed "
+                               "width in x's units")
+        self.mid_width = QLineEdit()
+        self.mid_width.setPlaceholderText("in x units")
+        self.mid_width.setMaximumWidth(80)
+        self.mid_width.setToolTip(_WIDTH_TIP)
+        self.mid_width.textChanged.connect(lambda *_: self.redraw())
+        self.mid_each = QCheckBox("each boom")
+        self.mid_each.setToolTip("by boom height: a binned line for each boom, in its boom's color, instead of one over "
+                                 "every boom (a fit to all the booms \"as displayed\" still bins them together)")
+        self.mid_each.toggled.connect(lambda *_: self.redraw())
         self.mid_bins = QSpinBox()
         self.mid_bins.setRange(3, 200)
         self.mid_bins.setValue(25)
-        for w in (self.display, self.color_by, self.mid_method, self.z_map):
+        for w in (self.display, self.color_by, self.mid_method, self.mid_by, self.z_map):
             w.currentIndexChanged.connect(lambda *_: self.redraw())
         for axis, box in (("x", self.log_x), ("y", self.log_y), ("z", self.log_z)):
             box.toggled.connect(lambda on, a=axis: self._on_log(a, on))
@@ -342,11 +373,21 @@ class ScatterView(QWidget):
         self.pct_show = QCheckBox("show")
         self.pct_show.setToolTip("mark these percentiles of x (of the points shown) with dashed lines")
         self.pct_show.toggled.connect(lambda *_: self.redraw())
+        self.fit_bin_by = QComboBox()
+        self.fit_bin_by.addItem("number", "count")
+        self.fit_bin_by.addItem("width", "width")
+        self.fit_bin_by.setToolTip("the fit's own bins: so many over the x span, or each of a fixed width in x's units")
+        self.fit_bin_width = QLineEdit()
+        self.fit_bin_width.setPlaceholderText("in x units")
+        self.fit_bin_width.setMaximumWidth(80)
+        self.fit_bin_width.setToolTip(_WIDTH_TIP)
+        self.fit_bin_width.textChanged.connect(lambda *_: self._show_stats())
         self.fit_bins = QSpinBox()
         self.fit_bins.setRange(0, 500)
         self.fit_bins.setSpecialValueText("no binning")
         self.fit_bin_method = QComboBox()
-        self.fit_bin_method.addItems(["mean", "median"])
+        self.fit_bin_method.addItems(["mean", *(m for m in curvefits.BIN_STATS if m != "mean")])
+        self.fit_bin_method.setToolTip("the value of y the fit takes from each bin")
         self.fit_bin_log = QCheckBox("log bins")
         self.fit_bin_log.setToolTip("bins equal in log x (geometric centres), so each decade of x weighs alike; "
                                     "only positive x is binned")
@@ -355,7 +396,7 @@ class ScatterView(QWidget):
         self.fit_min_count.setRange(1, 10_000)
         self.fit_shown_bins = QCheckBox("as displayed")
         self.fit_shown_bins.setChecked(True)
-        self.fit_shown_bins.setToolTip("fit to the bins of the binned line (its count, mean/median and log bins, "
+        self.fit_shown_bins.setToolTip("fit to the bins of the binned line (its number or width, statistic and log bins, "
                                        "over its span), or to the points while it's off; untick for bins of "
                                        "the fit's own")
         self.fit_shown_bins.toggled.connect(lambda *_: (self._show_stats(), self._enable_controls()))
@@ -384,7 +425,7 @@ class ScatterView(QWidget):
         self._boom_frame = None  # the table's contents, for copying
         self._boom_rows: list = []  # the boom in each row
         self.boom_pick: set = set()  # the booms picked in the table
-        for w in (self.fit_name, self.fit_bin_method):
+        for w in (self.fit_name, self.fit_bin_by, self.fit_bin_method):
             w.currentIndexChanged.connect(lambda *_: (self._show_stats(), self._enable_controls()))
         for w in (*self.pct, self.fit_bins, self.fit_min_count):
             w.valueChanged.connect(lambda *_: (self._show_stats(), self._enable_controls()))
@@ -479,9 +520,13 @@ class ScatterView(QWidget):
         chosen.addWidget(self.only_class)
         chosen.addStretch(1)
         lines = QHBoxLayout()
-        for w in (self.trend, self.mid, self.mid_method, self.mid_bins, self.unit):
+        for w in (self.trend, self.unit):
             lines.addWidget(w)
         lines.addStretch(1)
+        binned = QHBoxLayout()
+        for w in (self.mid, self.mid_method, self.mid_by, self.mid_bins, self.mid_width, self.mid_each):
+            binned.addWidget(w)
+        binned.addStretch(1)
         fit_page = QWidget()
         form = QFormLayout(fit_page)
         list_row = QHBoxLayout()
@@ -509,12 +554,18 @@ class ScatterView(QWidget):
         form.addRow("x percentiles", pct_row)
         bin_row = QHBoxLayout()
         bin_row.addWidget(self.fit_shown_bins)
+        bin_row.addWidget(self.fit_bin_by)
         bin_row.addWidget(self.fit_bins)
+        bin_row.addWidget(self.fit_bin_width)
         bin_row.addWidget(self.fit_bin_method)
-        bin_row.addWidget(self.fit_bin_log)
-        bin_row.addWidget(QLabel("min per bin"))
-        bin_row.addWidget(self.fit_min_count)
+        bin_row.addStretch(1)
         form.addRow("bins", bin_row)
+        bin_row2 = QHBoxLayout()  # a row of its own, or the form outgrows the dock
+        bin_row2.addWidget(self.fit_bin_log)
+        bin_row2.addWidget(QLabel("min per bin"))
+        bin_row2.addWidget(self.fit_min_count)
+        bin_row2.addStretch(1)
+        form.addRow("", bin_row2)
         boom_row = QHBoxLayout()
         boom_row.addWidget(self.fit_per_boom)
         boom_row.addWidget(self.fit_boom_curves)
@@ -545,7 +596,7 @@ class ScatterView(QWidget):
         options = QWidget()
         options_layout = QVBoxLayout(options)
         options_layout.setContentsMargins(0, 0, 0, 0)
-        for rows in (axes, look, z_row, chosen, lines):
+        for rows in (axes, look, z_row, chosen, lines, binned):
             options_layout.addLayout(rows)
         self.fold = Fold(options, self._options_summary)
         layout = QVBoxLayout(self)
@@ -895,7 +946,13 @@ class ScatterView(QWidget):
         self.z_map.model().item(1).setEnabled(not self.log_z.isChecked())
         self.view3d_button.setEnabled(self.has_z() or self.shows_3d())
         self.mid_method.setEnabled(self.mid.isChecked())
+        mid_by_width = self.mid_by.currentData() == "width"
+        self.mid_by.setEnabled(self.mid.isChecked())
         self.mid_bins.setEnabled(self.mid.isChecked())
+        self.mid_bins.setVisible(not mid_by_width)
+        self.mid_width.setEnabled(self.mid.isChecked())
+        self.mid_width.setVisible(mid_by_width)
+        self.mid_each.setEnabled(self.mid.isChecked() and self.by_height())
         for axis, box, values in (("x", self.log_x, self.x), ("y", self.log_y, self.y), ("z", self.log_z, self.z)):
             box.setEnabled(bool((np.isfinite(values) & (values != 0)).any()) or box.isChecked())
             box.setToolTip("no nonzero values to show on a log axis" if not box.isEnabled()
@@ -905,11 +962,16 @@ class ScatterView(QWidget):
             for i, has in enumerate((bool((values > 0).any()), bool((values < 0).any())), start=1):
                 side.model().item(i).setEnabled(has or side.currentIndex() == i)
         own = not self.fit_shown_bins.isChecked()
-        binned = self.fit_bins.value() > 0 if own else self.mid.isChecked()
+        by_width = self.fit_bin_by.currentData() == "width"
+        binned = (by_width or self.fit_bins.value() > 0) if own else self.mid.isChecked()
+        self.fit_bin_by.setEnabled(own)
         self.fit_bins.setEnabled(own)
+        self.fit_bins.setVisible(not by_width)
+        self.fit_bin_width.setEnabled(own)
+        self.fit_bin_width.setVisible(by_width)
         self.fit_bin_method.setEnabled(own and binned)
         self.fit_min_count.setEnabled(binned)
-        self.fit_bin_log.setEnabled(own and binned and bool((self.x > 0).any()))
+        self.fit_bin_log.setEnabled(own and binned and not by_width and bool((self.x > 0).any()))
         name = self.fit_name.currentData()
         own = name in curvefits.IN_LN_Y or name in curvefits.IN_Y
         self.fit_errors.setEnabled(not own)
@@ -983,11 +1045,10 @@ class ScatterView(QWidget):
                 pass
         bins = None
         if self.mid.isChecked():
-            log_bins = self.log_x.isChecked()  # equal bins in what's shown: log bins on a log x axis
-            self._binning = (self.mid_bins.value(), self.mid_method.currentText(), log_bins, (float(lo), float(hi)))
-            bins = curvefits.bin_average(x, y, *self._binning[:2], bin_range=(lo, hi), log=log_bins)
-            self._line(*bins, "#d62728", f"{self.mid_method.currentText()}, {self.mid_bins.value()}"
-                                         f"{' log' if log_bins else ''} bins", width=2)
+            try:
+                bins = self._draw_binned(x, y, float(lo), float(hi))
+            except ValueError as exc:  # no usable width
+                parts.append(f"binned: {exc}")
         if self.unit.isChecked():
             self._line(grid, grid, "#555555", "y = x", dash=True)
         several = len(self.fits) > 1
@@ -1024,6 +1085,35 @@ class ScatterView(QWidget):
         (x0, x1), (y0, y1) = (np.percentile(v, [1, 99]) for v in (vx, vy))
         pad_x, pad_y = 0.05 * (x1 - x0 or 1.0), 0.05 * (y1 - y0 or 1.0)
         self.plot.setRange(xRange=(x0 - pad_x, x1 + pad_x), yRange=(y0 - pad_y, y1 + pad_y), padding=0)
+
+    def mid_split(self) -> bool:
+        """Whether each boom has a binned line of its own."""
+        return self.mid_each.isChecked() and self.by_height()
+
+    def _draw_binned(self, x, y, lo: float, hi: float):
+        """The binned line, or each boom's (all with the same edges); the bins over every point shown."""
+        method = self.mid_method.currentText()
+        if self.mid_by.currentData() == "width":
+            count, log, width = 0, False, _bin_width(self.mid_width.text())
+            what = f"bins {width:g} wide"
+        else:  # equal bins in what's shown: log bins on a log x axis
+            count, log, width = self.mid_bins.value(), self.log_x.isChecked(), None
+            what = f"{count}{' log' if log else ''} bins"
+        self._binning = (count, method, log, (lo, hi), width)
+        bins = self._binned(x, y)
+        if not (self.mid_split() and self._drawn_members is not None):
+            self._line(*bins, "#d62728", f"{method}, {what}", width=2)
+            return bins
+        for b in sorted(set(self._drawn_members.tolist()), key=HEIGHTS.get):
+            mine = self._drawn_members == b
+            self._line(*self._binned(x[mine], y[mine]), style.boom_color(b), f"{style.member_label(b)} {method}, {what}",
+                       width=2)
+        return bins
+
+    def _binned(self, x, y):
+        """(centres, values) of these points in the binned line's bins."""
+        count, method, log, span, width = self._binning
+        return curvefits.bin_average(x, y, count, method, bin_range=span, log=log, width=width)
 
     def _grid(self, lo: float, hi: float, n: int = 200) -> np.ndarray:
         return np.geomspace(max(lo, 1e-12), hi, n) if self.log_x.isChecked() else np.linspace(lo, hi, n)
@@ -1174,10 +1264,18 @@ class ScatterView(QWidget):
         return out
 
     def _overlay_curve(self, func, ranges, lo: float, hi: float, values: dict):
-        """The function over [lo, hi], a NaN between pieces so they aren't joined."""
-        grid = np.geomspace(max(lo, 1e-12), hi, 600) if self.log_x.isChecked() else np.linspace(lo, hi, 600)
+        """The function over [lo, hi], sampled finer where it bends (on screen), a NaN between pieces so
+        they aren't joined."""
+        log_x, log_y = self.log_x.isChecked(), self.log_y.isChecked()
+        grid = np.geomspace(max(lo, 1e-12), hi, 600) if log_x else np.linspace(lo, hi, 600)
         edges = [b for r in ranges for b in r if lo < b < hi]
         grid = np.unique(np.concatenate([grid, edges, np.nextafter(edges, -np.inf)]))  # each piece to its edge
+        with np.errstate(all="ignore"):
+            to_x = (lambda u: 10.0 ** u) if log_x else (lambda u: u)
+            on_screen = (lambda y: np.log10(np.where(y > 0, y, np.nan))) if log_y else (lambda y: y)
+            u, _ = expression.refine(lambda u: on_screen(func(to_x(u), **values)),
+                                     np.log10(grid) if log_x else grid)
+            grid = np.unique(np.concatenate([grid, to_x(u)])) if log_x else u  # the edges kept exact
         gy = func(grid, **values)
         breaks = np.flatnonzero(np.diff(expression.piece_of(grid, ranges)) != 0) + 1
         return np.insert(grid, breaks, np.nan), np.insert(gy, breaks, np.nan)
@@ -1218,10 +1316,8 @@ class ScatterView(QWidget):
         at_bins = None
         if bins is not None and self.by_height() and self._drawn_members is not None:
             # each point's height differs: the function's own bin values, over the points where it's defined
-            count, method, log, span = self._binning
             ok = np.isfinite(at)
-            bins = curvefits.bin_average(x[ok], y[ok], count, method, bin_range=span, log=log)
-            at_bins = curvefits.bin_average(x[ok], at[ok], count, method, bin_range=span, log=log)[1]
+            bins, at_bins = self._binned(x[ok], y[ok]), self._binned(x[ok], at[ok])[1]
         elif bins is not None:
             with np.errstate(all="ignore"):
                 at_bins = func(bins[0], **values)
@@ -1263,13 +1359,15 @@ class ScatterView(QWidget):
                        {arg: edit.text() for arg, edit in self.fit_settings.items()},
                        self.fit_subset.currentData() or "all", self.fit_shown_bins.isChecked(),
                        self.fit_errors.currentData() or "y", self.fit_per_boom.isChecked(),
-                       self.fit_boom_curves.isChecked())
+                       self.fit_boom_curves.isChecked(), self.fit_bin_by.currentData() or "count",
+                       self.fit_bin_width.text())
 
     def _form_from_spec(self, spec: "FitSpec") -> None:
         """Show a fit's options in the form (which then edits that fit)."""
         self._loading_form = True
         widgets = (self.fit_name, *self.pct, self.fit_bins, self.fit_bin_method, self.fit_bin_log, self.fit_min_count,
-                   self.fit_subset, self.fit_shown_bins, self.fit_errors, self.fit_per_boom, self.fit_boom_curves)
+                   self.fit_subset, self.fit_shown_bins, self.fit_errors, self.fit_per_boom, self.fit_boom_curves,
+                   self.fit_bin_by, self.fit_bin_width)
         for w in widgets:
             w.blockSignals(True)
         self.fit_per_boom.setChecked(spec.per_boom)
@@ -1277,7 +1375,9 @@ class ScatterView(QWidget):
         self.fit_name.setCurrentIndex(max(self.fit_name.findData(spec.name), 0))
         self.pct[0].setValue(spec.pct[0])
         self.pct[1].setValue(spec.pct[1])
+        self.fit_bin_by.setCurrentIndex(max(self.fit_bin_by.findData(spec.bin_by), 0))
         self.fit_bins.setValue(spec.bins)
+        self.fit_bin_width.setText(spec.bin_width)
         self.fit_bin_method.setCurrentText(spec.bin_method)
         self.fit_bin_log.setChecked(spec.bin_log)
         self.fit_min_count.setValue(spec.min_count)
@@ -1291,13 +1391,16 @@ class ScatterView(QWidget):
 
     def _options_for(self, spec: "FitSpec") -> curvefits.FitOptions:
         if spec.shown_bins:
-            count, method, log, span = self._binning or (0, spec.bin_method, False, None)
+            count, method, log, span, width = self._binning or (0, spec.bin_method, False, None, None)
+        elif spec.bin_by == "width":
+            count, method, log, span, width = 0, spec.bin_method, False, None, _bin_width(spec.bin_width)
         else:
-            count, method, log, span = spec.bins, spec.bin_method, spec.bin_log, None
+            count, method, log, span, width = spec.bins, spec.bin_method, spec.bin_log, None, None
         return curvefits.FitOptions(pct_x=spec.pct if tuple(spec.pct) != (0.0, 100.0) else None,
-                                    bin_count=count or None, bin_method=method, bin_min_count=spec.min_count,
+                                    bin_count=count or None, bin_width=width, bin_method=method,
+                                    bin_min_count=spec.min_count,
                                     bin_log=log and count > 0 and bool((self.x > 0).any()),
-                                    bin_range=span if count else None,
+                                    bin_range=span if count or width is not None else None,
                                     errors=curvefits.errors_in(spec.name, spec.errors))
 
     @staticmethod
@@ -1529,9 +1632,13 @@ class ScatterView(QWidget):
         if tuple(spec.pct) != (0.0, 100.0):
             parts.append(f"x {spec.pct[0]:g}–{spec.pct[1]:g} %")
         opts = self._options_for(spec)
-        if opts.bin_count:
-            parts.append(f"{opts.bin_count} {opts.bin_method}{' log' if opts.bin_log else ''} bins"
-                         f"{' as displayed' if spec.shown_bins else ''}")
+        displayed = "" if not spec.shown_bins else (" as displayed, booms together" if self.mid_split() and not spec.per_boom
+                                                    else " as displayed")
+        if opts.bin_width is not None:
+            parts.append(f"{opts.bin_method} in bins {opts.bin_width:g} wide{displayed}" if opts.bin_width > 0
+                         else "no bin width")
+        elif opts.bin_count:
+            parts.append(f"{opts.bin_count} {opts.bin_method}{' log' if opts.bin_log else ''} bins{displayed}")
         if spec.subset != "all":
             parts.append("selected only" if spec.subset == "selected" else "without the selection")
         if spec.per_boom:
@@ -1634,7 +1741,7 @@ class ScatterView(QWidget):
                 self.fit_status.setText("choose a curve and press Fit" if entry.spec.name else "")
             return
         opts = entry.inputs[1]
-        fitted_to = "bins" if opts.bin_count else "points"
+        fitted_to = "bins" if opts.binned else "points"
         if isinstance(res, PerBoomFit):
             text = (f"<b>{entry.inputs[0]}, per boom</b>: fitted at {len(res.fitted)} of {len(res.fits)} booms "
                     f"(to each one's {fitted_to}; the table below)")
@@ -1648,7 +1755,7 @@ class ScatterView(QWidget):
             text = f"<b>{res.label}</b> ({params}; fitted to {res.n} {fitted_to})"
             if entry.scores is not None:
                 text += f" — {self._rmse_text(entry.scores)}"
-                if opts.bin_count and not entry.spec.shown_bins:
+                if opts.binned and not entry.spec.shown_bins:
                     own = f"{res.nrmse_iqr:.3g}" if np.isfinite(res.nrmse_iqr) else "—"
                     text += f"; {res.rmse:.3g} over its own {res.n} bins (NRMSE_IQR {own})"
             if res.notes:

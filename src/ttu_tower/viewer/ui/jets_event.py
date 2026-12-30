@@ -1,7 +1,8 @@
 """One jet event: a time-height map of the wind speed around it (observed
 peaks marked, the event outlined), two profile panels of each of its slots (any of
 wind speed, VPT, direction, TI, TKE, σw, wd std and the fluxes), and its slots'
-status; and the manual edits: new boundaries (dragged on the map), reject, undo.
+status; the radar's wind profile over the event (jets_vwp); and the manual edits:
+new boundaries (dragged on the map), reject, undo.
 """
 import warnings
 
@@ -10,7 +11,7 @@ import pandas as pd
 import pyqtgraph as pg
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import (
-    QComboBox, QHBoxLayout, QLabel, QPushButton, QSplitter, QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QHBoxLayout, QLabel, QPushButton, QSplitter, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from ttu_tower.constants import HEIGHTS
@@ -19,6 +20,7 @@ from ttu_tower.jets.identify import Profiles
 from ttu_tower.viewer.timeaxis import slot_to_time
 from ttu_tower.viewer.timeaxis import slot_seconds, display_offset_s, slot_to_unix, unix_to_slot
 from ttu_tower.viewer.ui import tables
+from ttu_tower.viewer.ui.jets_vwp import VwpSection
 
 _SPEED_MAP = pg.colormap.get("viridis")
 _TIME_MAP = pg.colormap.get("plasma")
@@ -261,11 +263,18 @@ class EventView(QWidget):
 
         self.key = QLabel()
         self.key.setWordWrap(True)
+        self.show_noses = QCheckBox("nose markers")
+        self.show_noses.setChecked(True)
+        self.show_noses.setToolTip("the observed peaks (☆) and estimated noses (◆) on the wind speed profiles")
+        self.show_noses.toggled.connect(lambda *_: self.redraw())
+        key_row = QHBoxLayout()
+        key_row.addWidget(self.key, stretch=1)
+        key_row.addWidget(self.show_noses)
         self.choices, self.modes, self.panels = [], [], []
         profiles = QWidget()
         column = QVBoxLayout(profiles)
         column.setContentsMargins(0, 0, 0, 0)
-        column.addWidget(self.key)
+        column.addLayout(key_row)
         row = QHBoxLayout()
         for default in PANEL_DEFAULTS:
             choice = QComboBox()
@@ -304,7 +313,12 @@ class EventView(QWidget):
         layout.setContentsMargins(2, 2, 2, 2)
         layout.addLayout(head)
         layout.addLayout(edits)
-        layout.addWidget(splitter, stretch=1)
+        self.vwp = VwpSection()
+        self.sections = QTabWidget()
+        self.sections.addTab(splitter, "Tower")
+        self.sections.addTab(self.vwp, "VWP")
+        self.sections.setTabToolTip(1, "the KLBB radar's wind profile beside the tower's, up to the event's end")
+        layout.addWidget(self.sections, stretch=1)
 
         self.result: JetResult | None = None
         self.profiles: Profiles | None = None
@@ -332,6 +346,8 @@ class EventView(QWidget):
 
     def _on_edit(self, on: bool) -> None:
         self.editing = on and self.event_id is not None
+        if self.editing:
+            self.sections.setCurrentIndex(0)  # the map with the edges to drag
         self.span.setMovable(self.editing)
         self.span.setBrush(pg.mkBrush(230, 0, 126, 40) if self.editing else pg.mkBrush(0, 0, 0, 0))
         for w in (self.save_button, self.cancel_button):
@@ -402,10 +418,12 @@ class EventView(QWidget):
             for w in (self.edit_button, self.reject_button, self.revert_button, self.select_button):
                 w.setEnabled(False)
             self.edit_note.setText("")
+            self.vwp.set_event(None, None, None, self.tz)
             return
         self.label.setText(event_label(r, event_id, self.tz))
         e = r.events.table.loc[event_id]
         a, b = int(e.start_slot), int(e.end_slot)
+        self.vwp.set_event(p, a, b, self.tz)
         for w in (self.edit_button, self.reject_button, self.select_button):
             w.setEnabled(True)
         self.revert_button.setEnabled(bool(e.edits))
@@ -459,9 +477,12 @@ class EventView(QWidget):
         estimates = at_peaks("z_nose_est", "u_nose_est") if "z_nose_est" in detection else None
         first, last = _time_color(0, len(times)).name(), _time_color(len(times) - 1, len(times)).name()
         peaks = "jet slots'" if self.nose_from == "jets" else "slots'"
+        marked = self.show_noses.isChecked()
+        markers = (f"☆ {peaks} observed peak, <span style='color:{_ESTIMATE}'>◆</span> estimated nose; "
+                   if marked else "")
         self.key.setText(f"each slot of the event, <span style='color:{first}'>■</span> {times[0]} → "
-                         f"<span style='color:{last}'>■</span> {times[-1]} ({self.tz}); ☆ {peaks} observed peak, "
-                         f"<span style='color:{_ESTIMATE}'>◆</span> estimated nose; dashed: bridged or added by hand")
+                         f"<span style='color:{last}'>■</span> {times[-1]} ({self.tz}); {markers}"
+                         f"dashed: bridged or added by hand")
         dashed = filled | added
         for choice, mode, panel in zip(self.choices, self.modes, self.panels):
             key = choice.currentData()
@@ -473,7 +494,7 @@ class EventView(QWidget):
                 panel.setTitle(f"loading {label}…", size="9pt")
                 continue
             how = mode.currentData()
-            ws = key == "ws"
+            ws = key == "ws" and marked
             panel.draw(p.heights, rows, times, dashed, noses if ws else None, label, how, circular=key == "wd",
                        estimates=estimates if ws else None)
 

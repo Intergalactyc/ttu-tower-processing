@@ -55,6 +55,64 @@ def test_fit_options_limit_and_bin_before_fitting():
     assert binned.n == 10 and binned.params["b"] == pytest.approx(2.0, rel=1e-3)
 
 
+def test_bins_take_quartiles_and_a_fixed_width():
+    x = np.repeat([0.1, 0.3, 0.6, 1.0], 101)
+    y = np.tile(np.arange(101.0), 4)
+    for method, value in (("25th percentile", 25.0), ("median", 50.0), ("75th percentile", 75.0)):
+        bx, by = curvefits.bin_average(x, y, None, method, width=0.25)
+        assert bx == pytest.approx([0.125, 0.375, 0.625, 1.125])  # edges at multiples of 0.25, the empty bin dropped
+        assert by == pytest.approx([value] * 4)
+        assert curvefits.bin_average(x, y, 4, method)[1] == pytest.approx([value] * curvefits.bin_average(x, y, 4)[0].size)
+    assert curvefits.bin_average([-0.3, -0.1, 0.1], [1.0, 2.0, 3.0], None, width=0.25)[0] == pytest.approx(
+        [-0.375, -0.125, 0.125])
+    res = curvefits.fit("linear", x, 2 * x, curvefits.FitOptions(bin_width=0.25, bin_method="75th percentile"))
+    assert res.n == 4
+    for width in (0.0, -1.0, 1e-9):
+        with pytest.raises(ValueError, match="bin"):
+            curvefits.fit("linear", x, y, curvefits.FitOptions(bin_width=width))
+
+
+@pytest.mark.parametrize("truth", [(0.2, 0.05, 0.4, 5.3), (3.0, -0.5, 0.1, 2.1), (-1.0, 0.3, 0.3001, 9.0)])
+def test_the_hockey_stick_finds_its_break(truth):
+    x = np.random.default_rng(5).permutation(np.linspace(0.5, 12.0, 60))
+    res = curvefits.fit("hockey-stick", x, curvefits._hockey_stick_model(x, *truth))
+    assert [res.params[k] for k in ("a1", "b1", "b2", "VT")] == pytest.approx(truth, rel=1e-3)
+
+
+def test_the_hockey_stick_fits_as_well_as_the_best_of_many_starts():
+    from scipy.optimize import curve_fit
+    rng = np.random.default_rng(6)
+    x = rng.weibull(2.0, 400) * 6
+    y = curvefits._hockey_stick_model(x, 0.1, 0.03, 0.12, 5.0) + rng.normal(0.0, 0.1, x.size)
+    res = curvefits.fit("hockey-stick", x, y)
+    best = np.inf
+    for vt in np.percentile(x, np.arange(5, 100, 5)):
+        p, *_ = curve_fit(curvefits._hockey_stick_model, x, y, p0=[0.0, 0.1, 0.1, vt], maxfev=5000)
+        best = min(best, np.sqrt(np.mean((y - curvefits._hockey_stick_model(x, *p)) ** 2)))
+    assert res.rmse <= best * (1 + 1e-6) and res.params["VT"] == pytest.approx(5.0, abs=1.0)
+    with pytest.raises(ValueError, match="four"):
+        curvefits.fit("hockey-stick", [1.0, 2.0, 3.0], [1.0, 2.0, 5.0])
+
+
+@pytest.mark.parametrize("errors", ["y", "ln y"])
+def test_the_smooth_hockey_stick_recovers_its_bend(errors):
+    x = np.linspace(0.5, 12.0, 200)
+    opts, keys = curvefits.FitOptions(errors=errors), ("a1", "b1", "b2", "VT", "delta")
+    truth = (0.2, 0.05, 0.4, 5.3, 0.8)
+    z = (x - 5.3) / 0.8
+    y = 0.2 + 0.05 * x + 0.35 * 0.8 * np.log(1 + np.exp(z))
+    soft = curvefits.fit("smooth hockey-stick", x, y, opts)
+    assert [soft.params[k] for k in keys] == pytest.approx(truth, rel=1e-3) and soft.rmse < 1e-5
+
+
+def test_a_smooth_hockey_stick_does_no_worse_than_the_sharp_one_on_noisy_points():
+    rng = np.random.default_rng(6)
+    x = rng.weibull(2.0, 2000) * 6
+    y = curvefits._softplus_model(x, 0.1, 0.03, 0.12, 5.0, 0.7) + rng.normal(0.0, 0.05, x.size)
+    sharp, smooth = (curvefits.fit(n, x, y) for n in ("hockey-stick", "smooth hockey-stick"))
+    assert smooth.rmse <= sharp.rmse and smooth.params["VT"] == pytest.approx(5.0, abs=0.7)
+
+
 def test_correlation_and_sign_agreement():
     rng = np.random.default_rng(1)
     x = rng.normal(size=500)
@@ -313,6 +371,8 @@ def test_relative_errors_weigh_each_decade_alike():
 
 @pytest.mark.parametrize("name, settings", [("linear", {}), ("logarithmic", {}), ("double linear", {}),
                                             ("constrained double linear", {"D": 1.0}),
+                                            ("hockey-stick", {}),
+                                            ("smooth hockey-stick", {}),
                                             ("neutral log law (x = height)", {})])
 def test_a_fit_in_ln_y_lowers_the_rmse_in_ln_y(name, settings):
     rng = np.random.default_rng(3)

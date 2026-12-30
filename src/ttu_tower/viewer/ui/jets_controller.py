@@ -26,9 +26,18 @@ from ttu_tower.viewer.ui.jets_event import PROFILE_OPTIONS, event_label
 from ttu_tower.viewer.ui.jets_stats import sweep_field
 from ttu_tower.viewer.ui.jets_view import JetsView
 from ttu_tower.viewer.ui.overview import JetsBand
+from ttu_tower.vwp import load_vwp, with_quality
 
 SETTINGS_KEY = "jets/settings"
+VWP_SETTINGS_KEY = "jets/vwp"
 _PAD_S = 3 * 3600.0  # at least this much either side of an event shown on the timelines
+
+
+def _stored_vwp():
+    """(every stored VWP wind with its quality measures, every volume's start in unix s)."""
+    table = load_vwp()
+    volumes = table["time"].drop_duplicates().sort_values()
+    return with_quality(table), (volumes - pd.Timestamp(0, tz="UTC")).dt.total_seconds().to_numpy()
 
 
 def nearest_boom(height: float) -> int:
@@ -55,6 +64,16 @@ class JetsController(QObject):
                 self.panel.set_settings(JetSettings.from_dict(self._saved))
             except (ValueError, TypeError):
                 self._saved = {}
+        self.vwp = self.view.single.vwp
+        raw = window.settings.value(VWP_SETTINGS_KEY)
+        if raw:
+            try:
+                self.vwp.set_settings(json.loads(raw))
+            except (ValueError, TypeError, AttributeError):
+                pass
+        self.vwp.settingsChanged.connect(
+            lambda: window.settings.setValue(VWP_SETTINGS_KEY, json.dumps(self.vwp.settings())))
+        self.vwp.wanted.connect(self._load_vwp)
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.setInterval(150)
@@ -118,6 +137,17 @@ class JetsController(QObject):
                                   key=f"jets-values-{key}", label=f"loading {PROFILE_OPTIONS[key][0]} profiles",
                                   on_error=self._failed,
                                   on_done=lambda frame: run is self.run and self.view.single.set_values(key, frame))
+
+    def _load_vwp(self) -> None:
+        """The stored radar wind profiles; the same for every run."""
+        def failed(exc, tb):
+            missing = isinstance(exc, FileNotFoundError)
+            if not missing:
+                logging.getLogger("ttu_view").error(tb)
+            self.vwp.set_winds(None, problem=str(exc) if missing else f"couldn't read the VWP: {exc}")
+
+        self.window.runner.submit(_stored_vwp, key="jets-vwp", label="loading the VWP", on_error=failed,
+                                  on_done=lambda got: self.vwp.set_winds(*got))
 
     def _sweep(self, part: str, name: str) -> None:
         result, profiles = self.result, self.profiles

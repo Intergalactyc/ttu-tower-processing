@@ -507,6 +507,21 @@ The rules are in `llj-detection.md` §4.2.
     columns (`z_nose`/`u_nose`) are unchanged, so saved settings still load.
 - **Tests:** `tests/unit/jets/test_jets_noses.py` (5) and one more slow UI test.
 
+### VWP section (Elliott, 2026-12-28)
+
+The Event sub-tab has two sections: **Tower** (as before) and **VWP**, the KLBB radar's VAD wind profile.
+- **Data:** the stored year from `ttu-vwp-download` (`configs/vwp.toml`), read once, when the section is first
+  shown.
+- **Matched heights first:** VWP 114 m against the tower's 116.5 m, and VWP 205 m against 200 m, in one
+  plot, from 18 h (adjustable) before the event's end to its end. A table under it gives each pair's n, R, R², MAE,
+  RMSE and ME (VWP − tower) over the event and over those hours, for every wind and without the removed ones. The whole profile up to 3 km is below, with arrows pointing downwind.
+- **Quantity:** wind speed, the VAD fit's RMS, or the change between scans.
+- **Filter (off by default):** RMS ≤ 2.5 m/s, scan change ≤ 1.5 m/s, or both. The thresholds are adjustable, and
+  removed winds can be shown faintly or hidden.
+- **Change between scans:** `ttu_tower/vwp/quality.py`, the vector difference from the same level's previous and
+  next scans within 25 min, averaged. With that test on, a wind with no scan to compare with is removed.
+- The settings are remembered.
+
 **Later, when wanted:**
 - matplotlib figures of the Jets views ("Export figure…")
 - exporting events and parameter sets

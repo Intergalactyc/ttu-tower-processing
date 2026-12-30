@@ -1,4 +1,5 @@
 import numpy as np
+import pandas as pd
 import pytest
 
 pytest.importorskip("pytestqt")
@@ -16,6 +17,8 @@ from ttu_tower.viewer.run import RunHandle  # noqa: E402
 from ttu_tower.viewer.timeaxis import slot_to_unix  # noqa: E402
 from ttu_tower.viewer.ui.app import configure_pyqtgraph  # noqa: E402
 from ttu_tower.viewer.ui.inspector.inspector import TABS  # noqa: E402
+from ttu_tower.viewer.ui import jets_controller  # noqa: E402
+from ttu_tower.viewer.ui.jets_vwp import MATCHED  # noqa: E402
 from ttu_tower.viewer.ui.main_window import MainWindow  # noqa: E402
 
 from viewer_fixtures import FULL_HALF_HOURS  # noqa: E402
@@ -62,6 +65,7 @@ def window(qtbot, full_run):
     for inspector in list(w.inspectors):
         inspector.close()
     w.runner.wait(30_000)
+    w.settings.remove(jets_controller.VWP_SETTINGS_KEY)
 
 
 def test_the_form_is_built_from_the_algorithm_and_shows_what_each_rule_removed(window):
@@ -471,3 +475,137 @@ def test_the_aggregate_draws_the_jet_slots_hodograph(window, qtbot):
     agg.event_id = int(window.jets.result.events.table.index[0])
     agg.redraw()
     assert "each slot" in agg.hodo_plot.getPlotItem().titleLabel.text
+
+
+# --- the VWP section ---------------------------------------------------------------------------
+
+def _vwp_table():
+    """A radar volume every 10 min over the run's slots, at the two matched levels and one above:
+    the lower level is noisy (RMS 4) in the first half, the upper jumps in one volume.
+    """
+    rows = []
+    for i in range(N):
+        t = pd.Timestamp(slot_to_unix(FIRST + i) + 60, unit="s", tz="UTC")
+        for z, u, rms in ((MATCHED[8], 8.0, 4.0 if i < N // 2 else 1.0),
+                          (MATCHED[10], 30.0 if i == 14 else 10.0, 1.0), (2500.0, 12.0, 1.0)):
+            rows.append({"time": t, "z_msl": z, "u": u, "v": 0.0, "ws": u, "wd": 270.0, "rms": rms})
+    return pd.DataFrame(rows)
+
+
+def _open_vwp(window, monkeypatch, load):
+    monkeypatch.setattr(jets_controller, "load_vwp", load)
+    view = window.jets.view
+    window.right_tabs.setCurrentWidget(view)
+    view.events.select_event(1)
+    view.tabs.setCurrentWidget(view.single)
+    view.single.sections.setCurrentWidget(view.single.vwp)
+    return view.single.vwp
+
+
+def test_the_vwp_loads_when_first_shown_and_draws_both_heights_and_the_profile(window, qtbot, monkeypatch):
+    section = window.jets.vwp
+    assert section.winds is None
+    _open_vwp(window, monkeypatch, _vwp_table)
+    qtbot.waitUntil(lambda: section.winds is not None, timeout=10_000)
+    section.hours.setValue(2)
+    assert set(section.shown["t"]) == {slot_to_unix(k) + 60 for k in range(EVENT_B[-1] - 11, EVENT_B[-1] + 1)}
+    labels = [i.export_label for i in section.matched.getPlotItem().listDataItems()]
+    assert labels == ["tower 116.5 m", "VWP 114 m", "tower 200 m", "VWP 205 m"]
+    assert len(section._boxes) == len(section.shown) == 36
+    x0, x1 = section.map.getPlotItem().getViewBox().viewRange()[0]
+    assert x0 < slot_to_unix(EVENT_B[-1] + 1) - 7200 and x1 > slot_to_unix(EVENT_B[-1] + 1)
+    section.map.repaint()
+
+
+def test_vwp_filters_apply_one_or_both_tests_at_their_thresholds(window, qtbot, monkeypatch):
+    section = _open_vwp(window, monkeypatch, _vwp_table)
+    qtbot.waitUntil(lambda: section.winds is not None, timeout=10_000)
+    assert section.shown["kept"].all()  # off by default
+    assert not section.max_rms.isEnabled()
+    section.apply.setChecked(True)
+    both = section.shown["kept"].copy()
+    section.use_change.setChecked(False)
+    rms_only = section.shown["kept"].copy()
+    assert (section.shown["rms"][~rms_only] > 2.5).all() and (~rms_only).any()
+    section.use_change.setChecked(True)
+    section.use_rms.setChecked(False)
+    change_only = section.shown["kept"].copy()
+    assert (section.shown["change"][~change_only] > 1.5).all() and (~change_only).any()
+    assert (both == (rms_only & change_only)).all()
+    everything = len(section._boxes)
+    section.show_removed.setChecked(False)
+    assert len(section._boxes) == change_only.sum() < everything
+    section.max_change.setValue(50.0)
+    assert section.shown["kept"].all()
+
+
+def test_vwp_quantity_can_be_rms_or_scan_change(window, qtbot, monkeypatch):
+    section = _open_vwp(window, monkeypatch, _vwp_table)
+    qtbot.waitUntil(lambda: section.winds is not None, timeout=10_000)
+    for key in ("rms", "change"):
+        section.quantity.setCurrentIndex(section.quantity.findData(key))
+        dots = section.matched.getPlotItem().listDataItems()  # no tower counterpart
+        assert len(dots) == 2
+        for boom, item in zip((8, 10), dots):
+            np.testing.assert_allclose(item.yData, section.level(boom)[key])
+
+
+def test_vwp_statistics_compare_each_pair_with_and_without_the_removed_winds(window, qtbot, monkeypatch):
+    p = window.jets.profiles
+    ws = p.ws.copy()
+    ws[:, list(p.booms).index(8)] = 9.0  # VWP 114 m reads 8: 1 m/s slow throughout
+    ws[:, list(p.booms).index(10)] = 10.0  # VWP 205 m reads 10, but for one volume at 30
+    window.jets.profiles = Profiles(p.slots, p.booms, ws)
+    window.jets.recompute()
+    section = _open_vwp(window, monkeypatch, _vwp_table)
+    qtbot.waitUntil(lambda: section.winds is not None, timeout=10_000)
+
+    def shown():
+        t = section.stats
+        head = [t.horizontalHeaderItem(j).text() for j in range(t.columnCount())]
+        return [dict(zip(head, (t.item(i, j).text() for j in range(t.columnCount())))) for i in range(t.rowCount())]
+
+    rows = shown()
+    assert [r["pair"] for r in rows] == ["VWP 114 / tower 116.5 m"] * 4 + ["VWP 205 / tower 200 m"] * 4
+    assert [r["period"] for r in rows] == ["event", "event", "full period", "full period"] * 2
+    assert int(rows[0]["n"]) == int(rows[4]["n"]) == len(EVENT_B)
+    assert int(rows[2]["n"]) == len(section.level(8)) > len(EVENT_B)
+    assert (rows[0]["ME"], rows[0]["MAE"], rows[0]["RMSE"], rows[0]["R"]) == ("-1.00", "1.00", "1.00", "—")
+    assert "filter off" in rows[1]["winds"] and rows[1]["ME"] == "—"
+    assert float(rows[4]["ME"]) == pytest.approx(20 / len(EVENT_B), abs=0.006)  # the 30 m/s volume is in the event
+    n = int(rows[6]["n"])
+    assert float(rows[6]["ME"]) == pytest.approx(20 / n, abs=0.006)
+    section.hours.setValue(1)  # shorter than the event, which still counts whole
+    assert int(shown()[4]["n"]) == len(EVENT_B) and int(shown()[6]["n"]) == 6
+    section.hours.setValue(18)
+    section.apply.setChecked(True)
+    rows = shown()
+    assert int(rows[6]["n"]) == n and int(rows[7]["n"]) == section.level(10)["kept"].sum() < n
+    assert rows[5]["ME"] == rows[7]["ME"] == "0.00"
+
+
+def test_vwp_settings_are_remembered(window, qtbot, full_run):
+    section = window.jets.vwp
+    section.apply.setChecked(True)
+    section.use_rms.setChecked(False)
+    section.max_change.setValue(3.25)
+    section.hours.setValue(6)
+    section.quantity.setCurrentIndex(section.quantity.findData("change"))
+    again = MainWindow(RunHandle.from_dir(full_run.run_dir))
+    qtbot.addWidget(again)
+    try:
+        assert again.jets.vwp.settings() == section.settings()
+    finally:
+        qtbot.waitUntil(lambda: _idle(again), timeout=60_000)
+        again.close()
+
+
+def test_a_missing_vwp_download_is_explained(window, qtbot, monkeypatch):
+    def load():
+        raise FileNotFoundError("vwp.parquet doesn't exist; run ttu-vwp-download first")
+
+    section = _open_vwp(window, monkeypatch, load)
+    qtbot.waitUntil(lambda: "ttu-vwp-download" in section.message.text(), timeout=10_000)
+    assert section.matched.getPlotItem().listDataItems()  # the tower is still drawn
+    window.jets.view.single.edit_button.setChecked(True)
+    assert window.jets.view.single.sections.currentIndex() == 0

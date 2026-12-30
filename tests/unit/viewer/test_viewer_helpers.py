@@ -25,6 +25,12 @@ def test_display_offset_sign_is_positive_west():
     assert display_offset_s("UTC") == 0
 
 
+@pytest.mark.parametrize("text", ["", "nat", "garbage"])
+def test_parse_time_rejects_text_without_a_time(text):
+    with pytest.raises(ValueError):
+        parse_time(text, "Etc/GMT+6")
+
+
 def test_parse_time_floors_to_the_slot_in_the_given_zone():
     t = parse_time("2013-11-09 12:14", "Etc/GMT+6")
     assert time_to_slot(t) == time_to_slot(pd.Timestamp("2013-11-09 12:10", tz="Etc/GMT+6"))

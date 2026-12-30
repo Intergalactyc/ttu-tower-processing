@@ -78,3 +78,14 @@ def test_a_formula_can_use_the_variables_it_is_offered():
     g = expression.piecewise(pieces)
     assert g.names == {"zA"}
     assert g(np.array([0.0, 2.0, 3.0]), zA=np.array([5.0, 6.0, 7.0])) == pytest.approx([5.0, -6.0, -7.0])  # per point
+
+
+def test_sampling_is_refined_where_the_curve_bends():
+    # a sharp bend near 0 on a wide x span: 600 even samples put one chord across (-0.7, 0)
+    f = expression.piecewise([(expression.compile_expression("(1/7)*(1 - 50*x)^(-1/4)"), -np.inf, 0.0)])
+    u, v = expression.refine(f, np.linspace(-420.0, 0.0, 600))
+    ref = np.linspace(-1.0, -0.01, 2001)
+    assert np.abs(np.interp(ref, u, v) - f(ref)).max() < 1e-3 * (np.nanmax(v) - np.nanmin(v))
+    assert len(u) < 20000
+    u, v = expression.refine(lambda x: np.sqrt(x), np.linspace(-1.0, 1.0, 11))  # domain edge homed in on
+    assert 0.0 <= u[np.isfinite(v)][0] < 1e-3

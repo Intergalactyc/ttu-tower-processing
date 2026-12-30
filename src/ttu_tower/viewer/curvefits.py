@@ -7,11 +7,21 @@ from typing import Callable
 
 import numpy as np
 from scipy import stats as sp_stats
-from scipy.optimize import curve_fit, least_squares
+from scipy.optimize import curve_fit, least_squares, minimize_scalar
 
 from ttu_tower.math.fits import constrained_linear_fit, log_fit, ls_linear_fit, power_fit
 from ttu_tower.physics.constants import KAPPA
 from ttu_tower.physics.most import neutral_loglaw_fit
+
+
+# a bin's value of y: name -> what binned_statistic takes
+BIN_STATS: dict[str, str | Callable] = {
+    "median": "median",
+    "mean": "mean",
+    "25th percentile": lambda v: np.percentile(v, 25),
+    "75th percentile": lambda v: np.percentile(v, 75),
+}
+MAX_BINS = 100_000  # a bin width giving more is a mistake
 
 
 @dataclass
@@ -32,18 +42,35 @@ class FitOptions:
     pct_x: tuple[float, float] | None = None  # percentile limits
     pct_y: tuple[float, float] | None = None
     bin_count: int | None = None  # fit to binned centres instead of the raw points
-    bin_method: str = "mean"
+    bin_width: float | None = None  # or bins this wide in x's units, edges at its multiples (then bin_count is unused)
+    bin_method: str = "mean"  # one of BIN_STATS
     bin_min_count: int = 1
     bin_log: bool = False  # bins equal in log x (only positive x is binned)
     bin_range: tuple[float, float] | None = None  # the bins' span (else the points' x span)
     errors: str = "y"  # least squares in "y", or in "ln y" (relative errors; positive y only)
 
+    @property
+    def binned(self) -> bool:
+        return bool(self.bin_count) or self.bin_width is not None
 
-def bin_average(x, y, bin_count: int, method: str = "mean", bin_range=None, min_count: int = 1, log: bool = False):
-    """Centres and mean/median of y in `bin_count` equal x bins (sparse bins
-    dropped); with `log`, bins equal in log x with geometric centres, over the
-    positive x only.
+
+def _width_edges(lo: float, hi: float, width: float) -> np.ndarray:
+    """Edges at the multiples of `width` that cover [lo, hi]."""
+    if not (np.isfinite(width) and width > 0):
+        raise ValueError("the bin width must be a number above 0")
+    if (hi - lo) / width > MAX_BINS:
+        raise ValueError(f"a bin width of {width:g} gives over {MAX_BINS} bins; use a wider one")
+    return width * np.arange(np.floor(lo / width), np.floor(hi / width) + 2)
+
+
+def bin_average(x, y, bin_count: int | None, method: str = "mean", bin_range=None, min_count: int = 1,
+                log: bool = False, width: float | None = None):
+    """Centres and the `method` (of BIN_STATS) of y in `bin_count` equal x bins
+    (sparse bins dropped); with `log`, bins equal in log x with geometric
+    centres, over the positive x only. With `width`, bins that wide in x
+    instead, edges at its multiples (`bin_count` and `log` unused).
     """
+    log = log and width is None
     x, y = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
     if log:
         keep = x > 0
@@ -51,12 +78,14 @@ def bin_average(x, y, bin_count: int, method: str = "mean", bin_range=None, min_
     if x.size == 0:
         return np.empty(0), np.empty(0)
     lo, hi = bin_range if bin_range is not None else (np.nanmin(x), np.nanmax(x))
-    if log:
+    if width is not None:
+        edges = _width_edges(lo, hi, width)
+    elif log:
         lo = max(lo, np.nanmin(x))
         edges = np.geomspace(lo, hi, bin_count + 1) if hi > lo else np.array([lo, lo * 1.0001])
     else:
         edges = np.linspace(lo, hi, bin_count + 1)
-    stat, edges, _ = sp_stats.binned_statistic(x, y, statistic=method, bins=edges)
+    stat, edges, _ = sp_stats.binned_statistic(x, y, statistic=BIN_STATS[method], bins=edges)
     count, _, _ = sp_stats.binned_statistic(x, y, statistic="count", bins=edges)
     centres = np.sqrt(edges[:-1] * edges[1:]) if log else edges[:-1] + np.diff(edges) / 2
     keep = np.isfinite(stat) & (count >= min_count)
@@ -74,9 +103,9 @@ def prepare(x, y, opts: FitOptions) -> tuple[np.ndarray, np.ndarray]:
         if lim is not None:
             keep = (v >= lim[0]) & (v <= lim[1])
             x, y = x[keep], y[keep]
-    if opts.bin_count:
+    if opts.binned:
         x, y = bin_average(x, y, opts.bin_count, opts.bin_method, bin_range=opts.bin_range,
-                           min_count=opts.bin_min_count, log=opts.bin_log)
+                           min_count=opts.bin_min_count, log=opts.bin_log, width=opts.bin_width)
     return x, y
 
 
@@ -244,6 +273,110 @@ def _double_linear(x, y, A=None, B=None, D=None, relative=False):
             f"double linear: slopes {q['A']:.4g} → {q['B']:.4g}, scale {q['C']:.4g}, y(0) {q['D']:.4g}{given}")
 
 
+def _hockey_stick_model(x, a1, b1, b2, VT):
+    return np.where(x <= VT, a1 + b1 * x, a1 + b1 * VT + b2 * (x - VT))
+
+
+def _hockey_break(x, y) -> float:
+    """The break VT of the least-squares hockey stick. At a given VT the rest is linear, so the drop in
+    squared error from adding max(x − VT, 0) to the straight line is known in closed form (from sums over
+    x > VT): it is scanned over the whole x span, since it can have several maxima, then refined.
+    """
+    order = np.argsort(x)
+    x, y = x[order], y[order]
+    ux = np.unique(x)
+    if ux.size < 4:
+        raise ValueError("fewer than four different x to fit")
+    x0, scale = x.mean(), np.ptp(x)
+    u, uu = (x - x0) / scale, (ux - x0) / scale
+    a, b = ls_linear_fit(u, y)
+    r = y - (a + b * u)
+    # sums over the points from each index on (0 past the last)
+    n, s1, s2, sr, sur = (np.append(np.cumsum(v[::-1])[::-1], 0.0) for v in (np.ones_like(u), u, u * u, r, u * r))
+
+    def gain(t):
+        i = np.searchsorted(u, t, side="right")
+        h, hh, uh = s1[i] - t * n[i], s2[i] - 2 * t * s1[i] + t * t * n[i], s2[i] - t * s1[i]
+        left = hh - h * h / u.size - uh * uh / s2[0]  # what the line can't explain of max(u − t, 0)
+        return np.where(left > 1e-12 * u.size, (sur[i] - t * sr[i]) ** 2 / np.maximum(left, 1e-300), 0.0)
+
+    inner = uu[1:-1]  # at least two different x on either side (or at the break)
+    parts = max(1, 2000 // inner.size)  # the best break can fall between points
+    tries = np.interp(np.arange((inner.size - 1) * parts + 1) / parts, np.arange(inner.size), inner)
+    gains = gain(tries)
+    k = int(np.argmax(gains))
+    best, top = tries[k], gains[k]
+    for lo, hi in ((tries[max(k - 1, 0)], tries[k]), (tries[k], tries[min(k + 1, tries.size - 1)])):
+        if hi > lo:
+            res = minimize_scalar(lambda t: -float(gain(t)), bounds=(lo, hi), method="bounded",
+                                  options={"xatol": 1e-9 * (hi - lo)})
+            if -res.fun > top:
+                best, top = res.x, -res.fun
+    return float(x0 + scale * best)
+
+
+def _hockey_stick(x, y, relative=False):
+    """Two straight lines joined at VT: slope b1 up to it, b2 above it; all four fitted."""
+    VT = _hockey_break(x, y)
+    basis = np.column_stack([np.ones_like(x), np.minimum(x - VT, 0.0), np.maximum(x - VT, 0.0)])
+    (at, b1, b2), *_ = np.linalg.lstsq(basis, y, rcond=None)
+    a1 = at - b1 * VT
+    if relative:
+        ux = np.unique(x[y > 0])
+        if ux.size < 4:
+            raise ValueError("fewer than four different x with y > 0 to fit")
+        lo, hi = float(ux[1]), float(ux[-2])
+        a1, b1, b2, VT = _in_ln_y(_hockey_stick_model, x, y, [a1, b1, b2, float(np.clip(VT, lo, hi))],
+                                  lower=[-np.inf, -np.inf, -np.inf, lo], upper=[np.inf, np.inf, np.inf, hi])
+    return (lambda v: _hockey_stick_model(np.asarray(v, dtype=float), a1, b1, b2, VT),
+            {"a1": a1, "b1": b1, "b2": b2, "VT": VT},
+            f"hockey-stick: slopes {b1:.4g} → {b2:.4g} about VT {VT:.4g}, y(0) {a1:.4g}")
+
+
+def _softplus_model(x, a1, b1, b2, VT, delta):
+    return a1 + b1 * x + (b2 - b1) * delta * np.logaddexp(0.0, (x - VT) / delta)
+
+
+def _smooth_hockey_params(x, y, relative=False) -> tuple:
+    """(a1, b1, b2, VT, delta) of the least-squares softplus hockey stick. At a given VT and delta the rest
+    is linear, so only those two are searched: a coarse grid (on at most 5000 points), then refined.
+    """
+    ux = np.unique(x)
+    if ux.size < 5:
+        raise ValueError("fewer than five different x to fit")
+    x0, scale = x.mean(), np.ptp(x)
+    u, lo, hi = (x - x0) / scale, (ux[1] - x0) / scale, (ux[-2] - x0) / scale
+    d_lo, d_hi = 1 / 200, 1 / 2  # delta, over the x span: from a sharp break to a bend over all of it
+
+    def solve(u, y, vt, d):
+        basis = np.column_stack([np.ones_like(u), u, d * np.logaddexp(0.0, (u - vt) / d)])
+        coef, *_ = np.linalg.lstsq(basis, y, rcond=None)
+        return coef, basis @ coef - y
+
+    order = np.argsort(u)[np.unique(np.linspace(0, u.size - 1, min(u.size, 5000)).astype(int))]
+    us, ys = u[order], y[order]
+    _, vt, ln_d = min((float(np.sum(solve(us, ys, vt, np.exp(ln_d))[1] ** 2)), vt, ln_d)
+                      for vt in np.linspace(lo, hi, 25) for ln_d in np.linspace(np.log(d_lo), np.log(d_hi), 7))
+    res = least_squares(lambda p: solve(u, y, p[0], np.exp(p[1]))[1], [vt, ln_d],
+                        bounds=([lo, np.log(d_lo)], [hi, np.log(d_hi)]), xtol=1e-10, ftol=1e-12, gtol=1e-12)
+    vt, d = float(res.x[0]), float(np.exp(res.x[1]))
+    (c, s1, step), _ = solve(u, y, vt, d)
+    b1, b2 = s1 / scale, (s1 + step) / scale
+    p = (float(c - b1 * x0), float(b1), float(b2), float(x0 + scale * vt), scale * d)
+    if relative:
+        ends = ([-np.inf] * 3 + [float(ux[1]), scale * d_lo], [np.inf] * 3 + [float(ux[-2]), scale * d_hi])
+        p = _in_ln_y(_softplus_model, x, y, np.clip(p, *ends), lower=ends[0], upper=ends[1])
+    return p
+
+
+def _smooth_hockey_stick(x, y, relative=False):
+    """A hockey stick with a smooth bend: slope b1 well below VT, b2 well above, over a scale delta."""
+    p = _smooth_hockey_params(x, y, relative)
+    return (lambda v: _softplus_model(np.asarray(v, dtype=float), *p),
+            dict(zip(("a1", "b1", "b2", "VT", "delta"), p)),
+            "smooth hockey-stick: slopes {1:.4g} → {2:.4g} about VT {3:.4g}, δ {4:.4g}, a1 {0:.4g}".format(*p))
+
+
 def _double_power_model(lx, la, b1, b2, lxb, width):
     """ln y of a smoothly broken power law, from ln x: a·(x/x_b)^b1·(1 + (x/x_b)^(1/Δ))^((b2-b1)·Δ),
     slope b1 well below the break x_b and b2 well above it, over a width Δ in ln x.
@@ -337,6 +470,8 @@ FITS: dict[str, Callable] = {
     "double linear": _double_linear,
     "constrained double linear": lambda x, y, A=None, B=None, D=0.0, relative=False: _double_linear(x, y, A, B, D,
                                                                                                   relative),
+    "hockey-stick": _hockey_stick,
+    "smooth hockey-stick": _smooth_hockey_stick,
     "ζ(Ri) (stability parameter)": _sparam_ri,
     ALPHA_RI: _alpha_ri,
 }
@@ -388,9 +523,15 @@ def fit_formula(name: str, params: dict, settings: dict | None = None) -> list[t
         "double linear": lambda: f"({p['B']} - {p['A']})*{p['C']}*(exp(-x/{p['C']}) - 1) + {p['B']}*x + {p['D']}",
         "constrained double linear": lambda: (f"({p['B']} - {p['A']})*{p['C']}*(exp(-x/{p['C']}) - 1) "
                                               f"+ {p['B']}*x + {p['D']}"),
+        "smooth hockey-stick": lambda: (  # max and abs: exp can't overflow
+            f"{p['a1']} + {p['b1']}*x + ({p['b2']} - {p['b1']})*(max(x - {p['VT']}, 0) "
+            f"+ {p['delta']}*ln(1 + exp(-abs(x - {p['VT']})/{p['delta']})))"),
     }
     if name in simple:
         return [(simple[name](), "", "")]
+    if name == "hockey-stick":
+        return [(f"{p['a1']} + {p['b1']}*x", "", p["VT"]),
+                (f"{p['a1']} + {p['b1']}*{p['VT']} + {p['b2']}*(x - {p['VT']})", p["VT"], "")]
     if name == "ζ(Ri) (stability parameter)":
         return [(f"{p['K']}*x", "", "0"), (f"{p['K']}*x/(1 + {p['B']}*x)", "0", "")]
     if name == ALPHA_RI:
@@ -415,7 +556,7 @@ def fit(name: str, x, y, opts: FitOptions = FitOptions(), **settings) -> FitResu
         nrmse = nrmse_iqr(func(xf), yf)
     notes = []
     if in_ln_y and (yf <= 0).any():
-        notes.append(f"{int((yf <= 0).sum())} {'bins' if opts.bin_count else 'points'} with y ≤ 0 left out (ln y)")
+        notes.append(f"{int((yf <= 0).sum())} {'bins' if opts.binned else 'points'} with y ≤ 0 left out (ln y)")
     return FitResult(func=func, params={k: float(v) for k, v in params.items()}, label=label, n=int(xf.size), rmse=rmse,
                      nrmse_iqr=nrmse, notes=notes)
 

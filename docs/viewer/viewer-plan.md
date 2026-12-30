@@ -1761,6 +1761,18 @@ viewed interval or the whole period like the others.
     (a side of 0 as −x, |x|; log bins in log10 on screen), and a category when its bars overlap
     the band.
   - The result joins the shared selection, like any brush. The brush box is saved in views.
+- **Scatter: bin percentiles, bin widths, hockey stick, 2026-12-30.**
+  - The binned line and a fit's own bins take the 25th or 75th percentile of y, besides the
+    median and mean.
+  - A fit's own bins are set by number, or by a fixed width in x's units (e.g. 0.25 m/s), with
+    edges at the multiples of the width. Log bins don't apply to a width.
+  - The binned line's bins can have a fixed width too. By boom height, "each boom" draws a binned
+    line per boom (its color, the same edges for all). A fit to every boom, and the RMSE over the
+    displayed bins, still take the booms binned together.
+  - "Hockey-stick" fit: slope b1 up to a break VT and b2 above it, continuous at VT. All four of
+    a1, b1, b2 and VT are fitted, the break by a scan of the whole x span.
+  - "Smooth hockey-stick" (softplus) bends over a scale δ, also fitted, held within 1/200 to 1/2 of
+    the x span. The ln cosh (tanh slope) form is the same curve with δ doubled, so it isn't offered.
 - **Distribution bins:** each Distributions panel has a bins row.
   - The bin count defaults to 60.
   - "Auto range" (on by default) spans the 0.1st–99.9th percentiles, or 0–360° for

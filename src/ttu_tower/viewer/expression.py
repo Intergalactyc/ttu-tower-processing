@@ -128,6 +128,37 @@ def piece_of(x: np.ndarray, ranges) -> np.ndarray:
     return out
 
 
+def refine(f: Callable[[np.ndarray], np.ndarray], u, rel_tol: float = 1e-3, max_points: int = 20000,
+           rounds: int = 16) -> tuple[np.ndarray, np.ndarray]:
+    """Samples of v = f(u) from the sorted grid `u`, with midpoints added wherever the curve strays from the
+    straight line between neighbours by more than `rel_tol` of its spread (or turns finite/undefined there).
+    """
+    u = np.asarray(u, dtype=float)
+    with np.errstate(all="ignore"):
+        v = np.asarray(f(u), dtype=float)
+        for _ in range(rounds):
+            fin = np.isfinite(v)
+            if fin.sum() < 2 or len(u) >= max_points:
+                break
+            lo_v, hi_v = np.percentile(v[fin], [1, 99])  # a pole doesn't set the scale
+            scale = (hi_v - lo_v) or np.ptp(v[fin]) or 1.0
+            um = 0.5 * (u[:-1] + u[1:])
+            wide = (um > u[:-1]) & (um < u[1:])  # not already at float resolution
+            vm = np.full(um.shape, np.nan)
+            vm[wide] = f(um[wide])
+            off = np.abs(vm - 0.5 * (v[:-1] + v[1:]))
+            off[fin[:-1] != fin[1:]] = np.inf  # a domain edge in between
+            off[~wide | ~(off > rel_tol * scale)] = 0.0
+            bad = np.flatnonzero(off)
+            if not len(bad):
+                break
+            room = max_points - len(u)
+            if len(bad) > room:
+                bad = np.sort(bad[np.argsort(off[bad])[::-1][:room]])
+            u, v = np.insert(u, bad + 1, um[bad]), np.insert(v, bad + 1, vm[bad])
+    return u, v
+
+
 def piecewise(pieces) -> Callable[..., np.ndarray]:
     """[(func, lo, hi)]: each func over lo <= x < hi; where pieces overlap, the first one listed.
     Further values (numbers, or arrays matching x) pass to every piece.

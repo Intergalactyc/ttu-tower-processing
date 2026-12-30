@@ -62,6 +62,8 @@ def display_offset_s(tz: str) -> int:
 def parse_time(text: str, tz: str) -> pd.Timestamp:
     """A user-typed time, read in `tz`, floored to its slot."""
     t = pd.Timestamp(text)
+    if pd.isna(t):  # what pandas makes of an empty text
+        raise ValueError("type one in the 'go to' box, e.g. 2013-11-09 12:10")
     t = t.tz_localize(tz) if t.tzinfo is None else t.tz_convert(tz)
     return t.floor(f"{_cadence.slot_min}min")
 

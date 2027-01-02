@@ -38,6 +38,9 @@ def test_a_spec_checks_itself_and_round_trips():
     assert StabilitySpec(edges=(0.1, 0.0, 0.2, 0.3)).errors()
     assert StabilitySpec(booms=(3, 3)).errors()
     assert not StabilitySpec("zeta", (3, 3), "naive", (-1.0, -0.1, 0.1, 1.0)).errors()
+    ribs = StabilitySpec("ribs", (5, 5))
+    assert not ribs.errors() and ribs.describe() == "Ri_bs at b5" and StabilitySpec.from_dict(ribs.to_dict()) == ribs
+    assert "higher" in StabilitySpec("ribs", (1, 1)).errors()[0]  # undefined at the surface boom
     spec = StabilitySpec("zeta", (8, 8), "naive", (-1.0, -0.1, 0.1, 1.0))
     assert StabilitySpec.from_dict(spec.to_dict()) == spec
     assert [name for name, _ in spec.classes()] == list(NAMES) and spec.describe() == "ζ at b8 (naive)"

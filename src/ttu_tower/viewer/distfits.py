@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 import numpy as np
-from scipy import special
+from scipy import optimize, special
 from scipy import stats as sp_stats
 
 
@@ -22,6 +22,8 @@ class _Spec:
     fit_points: int | None = None  # estimate from at most this many values; KS and AIC still use them all
     shown: Callable | None = None  # scipy's parameters -> the table's, when they differ
     start: Callable | None = None  # values -> starting shape parameters and scale, or None
+    mle: Callable | None = None  # values -> scipy's parameters, or None without a fit; in place of scipy's own fit
+    unfitted: str = ""  # which values `mle` finds no fit for
 
 
 def _ncx2_start(v: np.ndarray):
@@ -40,6 +42,76 @@ def _ncx2_start(v: np.ndarray):
     return None
 
 
+_GEV_FLAT = 1e-3  # a shape |ξ| below this is a Gumbel, to any precision that matters
+
+
+def _gev_nll(p, z: np.ndarray) -> float:
+    """Negative log-likelihood of a GEV, p = (μ, ln σ, ξ); inf outside its support, and for
+    ξ ≤ −1, where the likelihood has no maximum.
+    """
+    mu, log_sigma, xi = p
+    if xi <= -1:
+        return np.inf
+    y = (z - mu) * np.exp(-log_sigma)
+    if abs(xi) > 1e-8:
+        if min(xi * y.min(), xi * y.max()) <= -1:
+            return np.inf
+        y = np.log1p(xi * y) / xi
+    with np.errstate(over="ignore"):
+        return float(z.size * log_sigma + np.sum((1 + xi) * y + np.exp(-y)))
+
+
+def _gev_mle(v: np.ndarray):
+    """(μ, σ, ξ) of the maximum-likelihood GEV. Searched here, as scipy's fit is easily lost;
+    it starts from the GEV with the values' 10th, 50th and 90th percentiles.
+    """
+    lo, mid, hi = np.percentile(v, (10, 50, 90))
+    if not lo < mid < hi:
+        return None
+    unit = hi - lo
+    z = (v - mid) / unit
+    t = -np.log(-np.log(np.array([0.1, 0.5, 0.9])))
+
+    def quantiles(xi):
+        return t if abs(xi) < 1e-8 else np.expm1(xi * t) / xi
+
+    def lopsided(xi):
+        q = quantiles(xi)
+        return np.log((q[2] - q[1]) / (q[1] - q[0])) - np.log((hi - mid) / (mid - lo))
+
+    xi = optimize.brentq(lopsided, -0.9, 5.0) if lopsided(-0.9) < 0 < lopsided(5.0) else 0.0
+    for shape in (xi, xi / 2, xi / 4, xi / 8, 0.0):  # until every value is within its support
+        q = quantiles(shape)
+        sigma = 1 / (q[2] - q[0])
+        start = np.array([-sigma * q[1], np.log(sigma), shape])
+        if np.isfinite(_gev_nll(start, z)):
+            break
+    for step in (0.1, 0.02):  # restarted once, in case the first search stalled at the support's edge
+        simplex = np.vstack([start, start + step * np.eye(3)])
+        res = optimize.minimize(_gev_nll, start, args=(z,), method="Nelder-Mead",
+                                options={"initial_simplex": simplex, "xatol": 1e-5, "fatol": 1e-4, "maxiter": 1000})
+        start = res.x
+    if not np.isfinite(res.fun):
+        return None
+    return mid + unit * start[0], unit * np.exp(start[1]), start[2]
+
+
+def _frechet_mle(v: np.ndarray):
+    p = _gev_mle(v)
+    return (-p[2], p[0], p[1]) if p is not None and p[2] > _GEV_FLAT else None
+
+
+def _reversed_weibull_mle(v: np.ndarray):
+    p = _gev_mle(v)
+    return (-p[2], p[0], p[1]) if p is not None and -0.999 < p[2] < -_GEV_FLAT else None
+
+
+def _gev_shown(p) -> dict:
+    """scipy's (−ξ, μ, σ) as the type's own shape, end and scale."""
+    c, mu, sigma = p
+    return {"α": 1 / abs(c), "m": mu + sigma / c, "s": sigma / abs(c)}
+
+
 def _n(v: float) -> str:
     return f"{v:.4g}".replace("-", "−")
 
@@ -55,6 +127,12 @@ def _sup(v: float) -> str:
 
 def _normal(p):
     return f"f(x) = {_n(1 / (p['σ'] * _SQRT2PI))} exp[−(x {_less(p['μ'])})²/{_n(2 * p['σ'] ** 2)}]"
+
+
+def _skew_normal(p):
+    c, a = 1 / (p["ω"] * _SQRT2PI), p["α"] / (p["ω"] * np.sqrt(2))
+    x = f"(x {_less(p['ξ'])})"
+    return f"f(x) = {_n(c)} exp[−{x}²/{_n(2 * p['ω'] ** 2)}] (1 + erf[{_n(a)} {x}])"
 
 
 def _lognormal(p):
@@ -104,6 +182,23 @@ def _beta(p):
     return f"f(x) = {_n(np.exp(-special.betaln(a, b)))} x{_sup(a - 1)} (1 − x){_sup(b - 1)}"
 
 
+def _gumbel(p):
+    z = f"(x {_less(p['μ'])})/{_n(p['β'])}"
+    return f"f(x) = {_n(1 / p['β'])} exp[−{z} − e<sup>−{z}</sup>]"
+
+
+def _frechet(p):
+    a, s = p["α"], p["s"]
+    z = f"((x {_less(p['m'])})/{_n(s)})"
+    return f"f(x) = {_n(a / s)} {z}{_sup(-a - 1)} exp[−{z}{_sup(-a)}], x &gt; {_n(p['m'])}"
+
+
+def _reversed_weibull(p):
+    a, s, m = p["α"], p["s"], p["m"]
+    z = f"(({_n(m)} − x)/{_n(s)})"
+    return f"f(x) = {_n(a / s)} {z}{_sup(a - 1)} exp[−{z}{_sup(a)}], x &lt; {_n(m)}"
+
+
 def _uniform(p):
     return f"f(x) = {_n(1 / (p['b'] - p['a']))}, {_n(p['a'])} ≤ x ≤ {_n(p['b'])}"
 
@@ -120,6 +215,12 @@ _VARIANCE = "each component's variance (scale)"
 _DISTRIBUTIONS = {
     "normal": _Spec(sp_stats.norm, ("μ", "σ"), {"μ": "mean", "σ": "standard deviation"},
                     "f(x) = exp[−(x − μ)²/(2σ²)] / (σ√(2π))", _normal),
+    "skew-normal": _Spec(
+        sp_stats.skewnorm, ("α", "ξ", "ω"),
+        {"ξ": "location (not the mean)", "ω": "scale (not σ)",
+         "α": "shape: its sign is the skewness's, 0 is a normal"},
+        "f(x) = exp[−(x − ξ)²/(2ω²)] (1 + erf[α(x − ξ)/(ω√2)]) / (ω√(2π))", _skew_normal,
+        shown=lambda p: {"ξ": p[1], "ω": p[2], "α": p[0]}),
     "log-normal": _Spec(sp_stats.lognorm, ("σ", "loc", "scale"),
                         {"μ": "mean of ln x", "σ": "standard deviation of ln x"},
                         "f(x) = exp[−(ln x − μ)²/(2σ²)] / (xσ√(2π)), x &gt; 0", _lognormal,
@@ -151,6 +252,18 @@ _DISTRIBUTIONS = {
     "beta": _Spec(sp_stats.beta, ("α", "β", "loc", "scale"), {"α": "shape", "β": "shape"},
                   "f(x) = x<sup>α−1</sup> (1 − x)<sup>β−1</sup> / B(α, β), 0 &lt; x &lt; 1", _beta,
                   {"floc": 0.0, "fscale": 1.0}, "unit"),
+    "Gumbel (GEV I)": _Spec(
+        sp_stats.gumbel_r, ("μ", "β"), {"μ": "location, the mode", "β": "scale"},
+        "f(x) = exp[−(x − μ)/β − e<sup>−(x − μ)/β</sup>] / β", _gumbel),
+    "Fréchet (GEV II)": _Spec(
+        sp_stats.genextreme, (), {"α": "shape (GEV ξ = 1/α)", "m": "lower end", "s": "scale"},
+        "f(x) = (α/s) ((x − m)/s)<sup>−α−1</sup> exp[−((x − m)/s)<sup>−α</sup>], x &gt; m", _frechet,
+        shown=_gev_shown, mle=_frechet_mle, unfitted="their best GEV fit isn't this type (its ξ isn't above 0)"),
+    "reversed Weibull (GEV III)": _Spec(
+        sp_stats.genextreme, (), {"α": "shape (GEV ξ = −1/α)", "m": "upper end", "s": "scale"},
+        "f(x) = (α/s) ((m − x)/s)<sup>α−1</sup> exp[−((m − x)/s)<sup>α</sup>], x &lt; m", _reversed_weibull,
+        shown=_gev_shown, mle=_reversed_weibull_mle,
+        unfitted="their best GEV fit isn't this type (its ξ isn't between −1 and 0)"),
     "uniform": _Spec(sp_stats.uniform, ("loc", "scale"), {"a": "lower end", "b": "upper end"},
                      "f(x) = 1/(b − a), a ≤ x ≤ b", _uniform, shown=lambda p: {"a": p[0], "b": p[0] + p[1]}),
 }
@@ -179,6 +292,11 @@ def names(circular: bool) -> list[str]:
 def needs(name: str) -> str:
     """What the values must be for `name` to fit ("" for anything)."""
     return _NEEDS[_DISTRIBUTIONS[name].domain] if name in _DISTRIBUTIONS else ""
+
+
+def unfitted(name: str) -> str:
+    """Why `name` may have no fit to values that suit it ("" when it always has one)."""
+    return _DISTRIBUTIONS[name].unfitted if name in _DISTRIBUTIONS else ""
 
 
 def about(name: str, param: str) -> str:
@@ -215,9 +333,9 @@ def available(values: np.ndarray, circular: bool) -> list[str]:
 
 
 def fit(name: str, values: np.ndarray, max_points: int = 50_000) -> DistFit | None:
-    """None when there's too little data, or values the distribution can't
-    take. Directions are in degrees: the von Mises PDF comes back per degree,
-    and its CDF runs from 0° to 360°.
+    """None when there's too little data, values the distribution can't
+    take, or no maximum of its likelihood (`unfitted`).
+    Directions are in degrees: the von Mises PDF comes back per degree, and its CDF runs from 0° to 360°.
     """
     v = np.asarray(values, dtype=float)
     v = v[np.isfinite(v)]
@@ -244,7 +362,11 @@ def fit(name: str, values: np.ndarray, max_points: int = 50_000) -> DistFit | No
     if spec.fit_points is not None and v.size > spec.fit_points:
         sample = np.random.default_rng(1).choice(v, spec.fit_points, replace=False)
     guess = spec.start(sample) if spec.start is not None else None
-    if guess is not None:
+    if spec.mle is not None:
+        params = spec.mle(sample)
+        if params is None:
+            return None
+    elif guess is not None:
         params = spec.dist.fit(sample, *guess[0], scale=guess[1], **spec.fixed)
     else:
         params = spec.dist.fit(sample, **spec.fixed)

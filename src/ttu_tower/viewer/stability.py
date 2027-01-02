@@ -1,5 +1,5 @@
 """The stability classification the viewer uses: five classes split by four
-boundaries of one variable - Ri_b between two booms, or ζ = z/L at one boom.
+boundaries of one variable - Ri_b between two booms, or Ri_bs or ζ = z/L at one boom.
 It starts as the run's own (`post.stability`) and can be changed in the viewer;
 the run's outputs are never changed. Named schemes are kept in the ttu-tower
 home, for every run.
@@ -16,19 +16,22 @@ import pandas as pd
 import pyarrow.dataset as pa_dataset
 
 from ttu_tower.io.runs import locate_home
+from ttu_tower.io.store import is_null
 from ttu_tower.post.classify import IntervalClassifier, _parse_interval
+from ttu_tower.tertiary.multiboom import SURFACE_BOOM
 
 NAMES = ("strongly unstable", "unstable", "neutral", "stable", "strongly stable")
-VARIABLES = {"rib": "Ri_b", "zeta": "ζ = z/L"}
+VARIABLES = {"rib": "Ri_b", "ribs": "Ri_bs (surface-based)", "zeta": "ζ = z/L"}
+RIB_EDGES = (-0.05, -0.01, 0.01, 0.1)  # the default run's, for Ri_b; a starting point for Ri_bs
 ZETA_EDGES = (-0.5, -0.05, 0.05, 0.5)  # a starting point when switching to ζ, not a standard
 
 
 @dataclass(frozen=True)
 class StabilitySpec:
-    variable: str = "rib"  # "rib" (between booms[0] and booms[1]) or "zeta" (at booms[0])
+    variable: str = "rib"  # "rib" (between booms[0] and booms[1]), "ribs" or "zeta" (at booms[0])
     booms: tuple[int, int] = (2, 4)
-    variant: str = "mrd"  # ζ's; Ri_b has none
-    edges: tuple[float, float, float, float] = (-0.05, -0.01, 0.01, 0.1)
+    variant: str = "mrd"  # ζ's; the others have none
+    edges: tuple[float, float, float, float] = RIB_EDGES
 
     def errors(self) -> list[str]:
         errors = []
@@ -36,6 +39,8 @@ class StabilitySpec:
             errors.append(f"no stability variable {self.variable!r}")
         if self.variable == "rib" and self.booms[0] == self.booms[1]:
             errors.append("Ri_b needs two different booms")
+        if self.variable == "ribs" and self.booms[0] == SURFACE_BOOM:
+            errors.append(f"Ri_bs is relative to boom {SURFACE_BOOM}, so it needs a higher one")
         if len(self.edges) != 4 or any(not np.isfinite(e) for e in self.edges):
             errors.append("four finite boundaries are needed")
         elif any(b <= a for a, b in zip(self.edges, self.edges[1:])):
@@ -52,6 +57,8 @@ class StabilitySpec:
         if self.variable == "rib":
             a, b = sorted(self.booms)
             return f"Ri_b(b{a}, b{b})"
+        if self.variable == "ribs":
+            return f"Ri_bs at b{self.booms[0]}"
         return f"ζ at b{self.booms[0]} ({self.variant})"
 
     def to_dict(self) -> dict:
@@ -99,8 +106,9 @@ def values(index, spec: StabilitySpec) -> pd.Series:
                           filter=(f("variable") == "rib") & (f("boom") == a) & (f("boom2") == b))
     else:
         boom = spec.booms[0]
+        variant = "none" if spec.variable == "ribs" else spec.variant
         rows = index.read("boom_final", booms=[boom], columns=["slot", "value"],
-                          filter=(f("variant") == spec.variant) & (f("variable") == "zeta") & f("stat").is_null()
+                          filter=(f("variant") == variant) & (f("variable") == spec.variable) & is_null("stat")
                           & (f("boom") == boom))
     return rows.groupby("slot")["value"].first().sort_index()
 

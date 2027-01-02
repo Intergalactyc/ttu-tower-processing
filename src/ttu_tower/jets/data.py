@@ -12,7 +12,7 @@ import pyarrow.dataset as pa_dataset
 
 from ttu_tower import schema
 from ttu_tower.constants import BOOMS
-from ttu_tower.io.store import read_table
+from ttu_tower.io.store import is_null, read_table
 from ttu_tower.jets.filters import rib_column, vpt_column
 from ttu_tower.jets.identify import Profiles
 
@@ -82,5 +82,5 @@ def load_boom_values(run_dir, variable: str, stat: str | None, variant: str, boo
     """
     f = pa_dataset.field
     flt = (f("variant") == variant) & (f("variable") == variable) & f("boom").isin(list(booms))
-    flt &= f("stat").is_null() if stat is None else f("stat") == stat
+    flt &= is_null("stat") if stat is None else f("stat") == stat
     return _per_boom(_read(run_dir, "boom_final", ["slot", "boom", "value"], flt), booms)

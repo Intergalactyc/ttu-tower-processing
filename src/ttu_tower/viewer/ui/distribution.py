@@ -709,10 +709,13 @@ class DistributionView(QWidget):
         cumulative = self.cumulative.isChecked()
         rows: dict = {}
         formulas: dict = {}
+        missing: list = []
         for (part, member), f in fits.items():
-            if f is None:
-                continue
             label = style.member_label(member) or "value"
+            if f is None:
+                if self._stats[part].loc[label, "N"] >= 5 and label not in missing:
+                    missing.append(label)
+                continue
             rows.setdefault(part, {})[label] = {**f.params, "KS": f.ks, "AIC": f.aic}
             formulas.setdefault(part, {})[label] = distfits.filled(f)
             x = self._grid()
@@ -728,6 +731,11 @@ class DistributionView(QWidget):
                                   + ("CDF" if cumulative else "x·PDF" if self._premultiply() else "PDF"))
             self.plot.addItem(curve)
         self._show_tables({part: pd.DataFrame.from_dict(r, orient="index") for part, r in rows.items()}, formulas)
+        why = distfits.unfitted(self.fit_box.currentData() or "")
+        if missing and why:
+            text = f"no {self.fit_box.currentText()} fit for {', '.join(missing)}: {why}"
+            self.note.setText(text if self.note.isHidden() else f"{self.note.text()}; {text}")
+            self.note.show()
 
     # --- plots --------------------------------------------------------------------------------
 

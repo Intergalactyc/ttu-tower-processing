@@ -109,7 +109,8 @@ def _distributions(spec, size):
 
 
 def _scatter(spec, size):
-    """spec: xlabel, ylabel, groups [{label, color, x, y, c?}], lines [{label, color, x, y, dashed}],
+    """spec: xlabel, ylabel, groups [{label, color, x, y, c?}], lines [{label, color, x, y, dashed,
+    joined?, marked?}] (joined: a line, the default; marked: a point at each x),
     vlines [{x, label}], selected {x, y} | None, note, log_x, log_y, xlim, ylim, and z {label, cmap,
     log, lim} where a group's points are colored by their c."""
     fig, axes = new_figure(size)
@@ -129,8 +130,9 @@ def _scatter(spec, size):
     if sel is not None and len(sel["x"]):
         ax.scatter(sel["x"], sel["y"], s=30, facecolors="none", edgecolors="#e6007e", lw=0.8, label="selected")
     for line in spec.get("lines", []):
-        ax.plot(line["x"], line["y"], color=line["color"], lw=1.4, ls="--" if line.get("dashed") else "-",
-                label=line["label"])
+        ls = "none" if not line.get("joined", True) else "--" if line.get("dashed") else "-"
+        ax.plot(line["x"], line["y"], color=line["color"], lw=1.4, ls=ls, label=line["label"],
+                marker="o" if line.get("marked") else None, ms=4.5, mec="white", mew=0.5)
     for line in spec.get("vlines", []):
         ax.axvline(line["x"], color="#6a3d9a", lw=1.0, ls="--", label=f"x {line['label']}")
     if spec.get("log_x"):

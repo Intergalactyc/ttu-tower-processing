@@ -33,6 +33,7 @@ from ttu_tower import schema
 from ttu_tower.flags import FlagStore
 from ttu_tower.io import store as io_store
 from ttu_tower.io.runs import locate_home
+from ttu_tower.io.store import is_null
 from ttu_tower.secondary.derived import derived, selected_stats
 from ttu_tower.secondary.detect import SMOOTHING
 from ttu_tower.tertiary import filtering, gradients, profiles
@@ -631,12 +632,12 @@ def _local_classes(index, boom: int, scheme: TauScheme, slots: np.ndarray) -> tu
     if scheme.local_variable != "zeta":
         rows = index.read("boom_final", columns=["slot", "value"],
                           filter=(f("boom") == boom) & (f("variant") == "none")
-                          & (f("variable") == scheme.local_variable) & f("stat").is_null())
+                          & (f("variable") == scheme.local_variable) & is_null("stat"))
         ri = rows.set_index("slot")["value"].reindex(slots).to_numpy(float)
         return _split(ri, -ri, scheme)
     rows = index.read("boom_final", columns=["slot", "variable", "value"],
                       filter=(f("boom") == boom) & (f("variant") == scheme.zeta_variant)
-                      & (((f("variable") == "zeta") & f("stat").is_null())
+                      & (((f("variable") == "zeta") & is_null("stat"))
                          | ((f("variable") == "wvpts") & (f("stat") == "cov"))))
     rows = _obj(rows, ("variable",))
     wide = rows.pivot_table(index="slot", columns="variable", values="value", aggfunc="first")

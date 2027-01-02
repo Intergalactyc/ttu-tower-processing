@@ -94,6 +94,23 @@ def test_the_hockey_stick_fits_as_well_as_the_best_of_many_starts():
         curvefits.fit("hockey-stick", [1.0, 2.0, 3.0], [1.0, 2.0, 5.0])
 
 
+@pytest.mark.parametrize("truth", [(2.0, -0.6, 0.1, 42.0), (1e-3, 0.0, 1.5, 0.3)])
+def test_the_power_law_hockey_stick_is_a_hockey_stick_in_log_log_space(truth):
+    a, b1, b2, xb = truth
+    x = np.random.default_rng(5).permutation(np.geomspace(xb / 100, xb * 1000, 80))
+    y = a * np.where(x <= xb, (x / xb) ** b1, (x / xb) ** b2)
+    res = curvefits.fit("power-law hockey-stick", np.r_[x, -1.0, 5.0], np.r_[y, 1.0, -1.0])  # x or y below 0: left out
+    assert [res.params[k] for k in ("a", "b1", "b2", "x_b")] == pytest.approx(truth, rel=1e-3, abs=1e-4)
+    assert res.func(x) == pytest.approx(y, rel=1e-3) and np.isnan(res.func(np.array([-1.0, 0.0]))).all()
+    noisy = y * np.exp(np.random.default_rng(6).normal(0.0, 0.1, x.size))
+    logs = curvefits.fit("hockey-stick", np.log(x), np.log(noisy)).params
+    res = curvefits.fit("power-law hockey-stick", x, noisy)
+    assert (res.params["b1"], res.params["b2"]) == pytest.approx((logs["b1"], logs["b2"]))
+    assert np.log(res.params["x_b"]) == pytest.approx(logs["VT"])
+    with pytest.raises(ValueError, match="four"):
+        curvefits.fit("power-law hockey-stick", [-1.0, 1.0, 2.0, 3.0], [1.0, 1.0, 2.0, 5.0])
+
+
 @pytest.mark.parametrize("errors", ["y", "ln y"])
 def test_the_smooth_hockey_stick_recovers_its_bend(errors):
     x = np.linspace(0.5, 12.0, 200)
@@ -133,7 +150,8 @@ def test_distribution_fits_recover_their_parameters():
     assert vm.params["μ"] == pytest.approx(250.0, abs=1.0) and vm.params["κ"] == pytest.approx(4.0, rel=0.05)
     grid = np.linspace(0, 360, 3601)
     assert np.trapezoid(vm.pdf(grid), grid) == pytest.approx(1.0, abs=1e-3)
-    assert distfits.available(np.array([-1.0, 2.0]), False) == ["normal", "uniform"]
+    assert distfits.available(np.array([-1.0, 2.0]), False) == [
+        "normal", "skew-normal", "Gumbel (GEV I)", "Fréchet (GEV II)", "reversed Weibull (GEV III)", "uniform"]
     assert distfits.fit("gamma", np.array([1.0, 2.0])) is None
 
 
@@ -175,6 +193,56 @@ def test_chi_family_and_uniform_fits_recover_their_parameters():
     uniform = distfits.fit("uniform", rng.uniform(-2.0, 3.0, 20_000))
     assert uniform.params["a"] == pytest.approx(-2.0, abs=0.01) and uniform.params["b"] == pytest.approx(3.0, abs=0.01)
     assert distfits.about("noncentral chi-squared", "λ") == "noncentrality" and distfits.about("uniform", "a")
+
+
+@pytest.mark.parametrize("alpha, xi, omega", [(4.0, -1.0, 2.0), (-3.0, 300.0, 5.0), (5.0, 0.0, 1e-5)])
+def test_the_skew_normal_fit_recovers_its_parameters(alpha, xi, omega):
+    from math import erf
+    from scipy import stats
+    v = stats.skewnorm(alpha, xi, omega).rvs(20_000, random_state=8)
+    f = distfits.fit("skew-normal", v)
+    p = f.params
+    assert list(p) == ["ξ", "ω", "α"] and p["α"] == pytest.approx(alpha, rel=0.1) and f.ks < 0.02
+    assert p["ξ"] == pytest.approx(xi, abs=0.05 * omega) and p["ω"] == pytest.approx(omega, rel=0.03)
+    assert f.aic < distfits.fit("normal", v).aic
+    z = 0.7  # the formula is the fitted PDF
+    assert np.exp(-z ** 2 / 2) * (1 + erf(p["α"] * z / 2 ** 0.5)) / (p["ω"] * np.sqrt(2 * np.pi)) == pytest.approx(
+        f.pdf(p["ξ"] + z * p["ω"]), rel=1e-9)
+    assert distfits.filled(f).startswith("f(x) = ")
+
+
+def test_extreme_value_fits_recover_their_parameters():
+    rng = np.random.default_rng(7)
+    one, two, three = "Gumbel (GEV I)", "Fréchet (GEV II)", "reversed Weibull (GEV III)"
+    samples = {one: rng.gumbel(-3.0, 2.0, 20_000), two: 1.0 + 6.0 * rng.weibull(4.0, 20_000) ** -1.0,
+               three: 12.0 - 8.0 * rng.weibull(3.0, 20_000)}
+    truth = {one: {"μ": -3.0, "β": 2.0}, two: {"α": 4.0, "m": 1.0, "s": 6.0}, three: {"α": 3.0, "m": 12.0, "s": 8.0}}
+    for name, v in samples.items():
+        f = distfits.fit(name, v)
+        assert f.params == pytest.approx(truth[name], rel=0.1, abs=0.3) and f.ks < 0.02
+        assert f.aic == pytest.approx(2 * len(f.params) - 2 * np.sum(np.log(f.pdf(v))), rel=1e-9)
+        assert all(distfits.about(name, p) for p in f.params)
+    # the formulas are the fitted PDFs
+    p = distfits.fit(two, samples[two]).params
+    z = (9.0 - p["m"]) / p["s"]
+    assert p["α"] / p["s"] * z ** (-p["α"] - 1) * np.exp(-z ** -p["α"]) == pytest.approx(
+        distfits.fit(two, samples[two]).pdf(9.0), rel=1e-9)
+    p = distfits.fit(three, samples[three]).params
+    z = (p["m"] - 5.0) / p["s"]
+    assert p["α"] / p["s"] * z ** (p["α"] - 1) * np.exp(-z ** p["α"]) == pytest.approx(
+        distfits.fit(three, samples[three]).pdf(5.0), rel=1e-9)
+    # each of II and III has no fit to the other's values
+    assert distfits.fit(two, samples[three]) is None and distfits.fit(three, samples[two]) is None
+    assert distfits.unfitted(two) and distfits.unfitted(three) and distfits.unfitted(one) == ""
+
+
+@pytest.mark.parametrize("scale", [1e-6, 1.0, 1e5])
+def test_extreme_value_fits_hold_at_any_scale_and_for_very_heavy_tails(scale):
+    from scipy import stats
+    v = stats.genextreme(-1.5, 2.0 * scale, scale).rvs(5_000, random_state=1)
+    f = distfits.fit("Fréchet (GEV II)", v)
+    assert f.params["α"] == pytest.approx(1 / 1.5, rel=0.06) and f.params["s"] == pytest.approx(scale / 1.5, rel=0.08)
+    assert distfits.fit("Fréchet (GEV II)", np.full(50, scale)) is None
 
 
 def test_fit_cdfs_run_from_zero_to_one():

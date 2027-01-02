@@ -1228,8 +1228,9 @@ also gives the **pressure factor** (design-reference I):
 computed, so `obukhov_length` and `zeta` use the converted flux. Primary's own tables stay at
 P_REF.
 
-**`secondary/sun.py`**: sun elevation (astral `elevation`) and night (sunrise/sunset per UTC
-date, cached per date as in the old `mark_night`), both at the slot center, for the observer
+**`secondary/sun.py`**: sun elevation (astral `elevation`) and night (sunrise/sunset per
+date in the site zone, once per date; not per UTC date as in the old `mark_night`, which started
+summer nights before sunset), both at the slot center, for the observer
 built from the site constants.
 
 **`secondary/runner.py`**: batches in sequence, in one process. Per batch, all booms: read that

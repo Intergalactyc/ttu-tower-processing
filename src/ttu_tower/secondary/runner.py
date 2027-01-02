@@ -67,7 +67,7 @@ def _process_batch(batch: Batch, primary_dir: Path, booms, slots_all: pd.DataFra
 
     slot_a, slot_b = cadence.file_slots(batch.h_a)[0], cadence.file_slots(batch.h_b + 1)[0]
     batch_slots = slots_all[(slots_all["slot"] >= slot_a) & (slots_all["slot"] < slot_b)]
-    slot_stats_df = sun.slot_stats(batch_slots, cfg.output.timezone, cadence.slot_s)
+    slot_stats_df = sun.slot_stats(batch_slots, cadence.slot_s)
 
     tables = {
         "tau": tau_df, "tau_selected": tau_selected_all, "boom_stats": boom_stats_df,

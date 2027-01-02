@@ -9,6 +9,7 @@ import pyarrow.dataset as pa_dataset
 
 from ttu_tower import schema
 from ttu_tower.flags import BOOM_LEVEL_VARIABLES
+from ttu_tower.io.store import is_null
 from ttu_tower.post.classify import stability_classes
 from ttu_tower.tertiary.filtering import QUANTITY_GROUPS
 from ttu_tower.viewer.catalog import Quantity
@@ -48,7 +49,7 @@ def _filter(q: Quantity, variant: str):
     if q.table == "boom_labels_final":
         parts.append(f("label") == q.variable)
     if _has(q.table, "stat"):
-        parts.append(f("stat").is_null() if q.stat is None else f("stat") == q.stat)
+        parts.append(is_null("stat") if q.stat is None else f("stat") == q.stat)
     if _has(q.table, "variant") and variant != "none":
         parts.append(f("variant") == variant)
     elif _has(q.table, "variant"):
@@ -201,7 +202,7 @@ def _filtered(run, index: FragmentIndex, q: Quantity, variant: str, members: tup
     f = pa_dataset.field
     flt = (f("variable") == q.variable) & f("boom").isin(list(members))
     if table != "slow":
-        flt = flt & (f("stat").is_null() if q.stat is None else f("stat") == q.stat)
+        flt = flt & (is_null("stat") if q.stat is None else f("stat") == q.stat)
     if table == "boom_stats":
         flt = flt & (f("variant") == variant)
     # only batches holding a slot tertiary NaN'd can hold a filtered value
@@ -263,9 +264,18 @@ def _tau_status(index: FragmentIndex, variant: str, members: tuple) -> dict:
 
 def night(run, index: FragmentIndex) -> Curve | None:
     """1.0 at night, from tertiary's slot_final (None without a tertiary stage)."""
+    return _slot_final(run, index, "night")
+
+
+def sun_elevation(run, index: FragmentIndex) -> Curve | None:
+    """Degrees at each slot's center, from tertiary's slot_final (None without a tertiary stage)."""
+    return _slot_final(run, index, "sun_elevation")
+
+
+def _slot_final(run, index: FragmentIndex, variable: str) -> Curve | None:
     if "tertiary" not in run.stages:
         return None
-    df = index.read("slot_final", columns=["slot", "value"], filter=pa_dataset.field("variable") == "night")
+    df = index.read("slot_final", columns=["slot", "value"], filter=pa_dataset.field("variable") == variable)
     return _curve(df["slot"].to_numpy(dtype=np.int64), df["value"].to_numpy(dtype=np.float64))
 
 

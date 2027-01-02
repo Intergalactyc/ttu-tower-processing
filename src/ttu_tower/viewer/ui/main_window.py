@@ -15,13 +15,13 @@ import pyqtgraph as pg
 from PySide6.QtCore import QByteArray, QSettings, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDockWidget, QFileDialog, QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu,
-    QMessageBox, QSplitter, QToolBar, QToolButton, QVBoxLayout, QWidget,
+    QApplication, QCheckBox, QComboBox, QDockWidget, QDoubleSpinBox, QFileDialog, QHBoxLayout, QInputDialog, QLabel,
+    QLineEdit, QMainWindow, QMenu, QMessageBox, QSplitter, QToolBar, QToolButton, QVBoxLayout, QWidget,
 )
 
 from ttu_tower.constants import HEIGHTS
 from ttu_tower.viewer.timeaxis import time_to_slot
-from ttu_tower.viewer import anisotropy, brush, compare, figures, timeline
+from ttu_tower.viewer import anisotropy, brush, compare, figures, nights, timeline
 from ttu_tower.viewer import stability as criteria
 from ttu_tower.viewer.bookmarks import Bookmark, BookmarkStore
 from ttu_tower.viewer.views import SavedView, ViewStore
@@ -88,6 +88,7 @@ class MainWindow(QMainWindow):
         self.specs = [PanelSpec(), PanelSpec()]
         self.datas = [None, None]
         self.night = None
+        self.sun_elevation = None
         self.stability = None
         self.inspectors: list[InspectorWindow] = []
         self._have_range = False
@@ -201,6 +202,43 @@ class MainWindow(QMainWindow):
         self.night_box = QCheckBox("shade night")
         self.night_box.setChecked(True)
         self.night_box.toggled.connect(self._apply_night)
+        self.night_select = QToolButton()
+        self.night_select.setText("Select night")
+        self.night_select.setToolTip("brush the whole period's slots centered at least this long after sunset and "
+                                     "before sunrise (0 and 0: all night); Ctrl adds them, Alt removes them")
+        self.night_select.clicked.connect(lambda: self.select_night(self._click_mode()))
+        self.after_sunset, self.before_sunrise = QDoubleSpinBox(), QDoubleSpinBox()
+        for box, prefix, tip in ((self.after_sunset, "sunset + ", "hours after sunset"),
+                                 (self.before_sunrise, "sunrise − ", "hours before sunrise")):
+            box.setRange(0.0, 14.0)
+            box.setSingleStep(0.5)
+            box.setPrefix(prefix)
+            box.setSuffix(" h")
+            box.setToolTip(f"Select night: at least this many {tip}")
+        night_row, margin_row = QHBoxLayout(), QHBoxLayout()
+        night_row.addWidget(self.night_box)
+        night_row.addWidget(self.night_select)
+        night_row.addStretch(1)
+        margin_row.addWidget(self.after_sunset)
+        margin_row.addWidget(self.before_sunrise)
+        margin_row.addStretch(1)
+        self.sun_select = QToolButton()
+        self.sun_select.setText("Select sun")
+        self.sun_select.setToolTip("brush the whole period's slots by the sun's elevation at their center (below −18°: "
+                                   "astronomical night); Ctrl adds them, Alt removes them")
+        self.sun_select.setEnabled(False)
+        self.sun_select.clicked.connect(lambda: self.select_sun(self._click_mode()))
+        self.sun_side = QComboBox()
+        self.sun_side.addItems(["below", "above"])
+        self.sun_limit = QDoubleSpinBox()
+        self.sun_limit.setRange(-90.0, 90.0)
+        self.sun_limit.setDecimals(1)
+        self.sun_limit.setValue(-18.0)
+        self.sun_limit.setSuffix("°")
+        sun_row = QHBoxLayout()
+        for w in (self.sun_select, self.sun_side, self.sun_limit):
+            sun_row.addWidget(w)
+        sun_row.addStretch(1)
         self.stability_box = QCheckBox("stability band")
         self.stability_box.setChecked(True)
         self.stability_box.toggled.connect(self.stability_band.setVisible)
@@ -213,7 +251,9 @@ class MainWindow(QMainWindow):
         left = QWidget()
         left_layout = QVBoxLayout(left)
         left_layout.addWidget(tabs.container(), stretch=1)
-        left_layout.addWidget(self.night_box)
+        left_layout.addLayout(night_row)
+        left_layout.addLayout(margin_row)
+        left_layout.addLayout(sun_row)
         left_layout.addWidget(self.stability_box)
         left_layout.addWidget(self.aniso_box)
         left_layout.addWidget(self.jets_box)
@@ -488,6 +528,8 @@ class MainWindow(QMainWindow):
         self._variant_waiters = {}
         self.reprocessor = Reprocessor(run) if run.cfg is not None else None
         self.catalog, self.datas, self.night, self._have_range = None, [None, None], None, False
+        self.sun_elevation = None
+        self.sun_select.setEnabled(False)
         self.stability, self._stability_known = None, False
         self.specs = [PanelSpec(), PanelSpec()]
         self.settings.setValue("last_run", run.tag)
@@ -570,8 +612,9 @@ class MainWindow(QMainWindow):
         self.runOpened.emit()
 
     def _overlays_ready(self, result, booms) -> None:
-        slots, image, stability, night = result
+        slots, image, stability, night, self.sun_elevation = result
         self.night, self._overlay_slots = night, slots
+        self.sun_select.setEnabled(self.sun_elevation is not None)
         self.overview.set_availability(slots, image, booms)
         self.qc_summary.set_availability(slots, image)
         if self.stability_spec is None:  # a criterion of one's own arrives by itself
@@ -707,7 +750,8 @@ class MainWindow(QMainWindow):
         stability_changes = False
         if spec is not None and self.run is not None and self.run.cfg is not None:
             chosen = criteria.StabilitySpec.from_dict(spec)
-            if chosen.errors() or (chosen.variable == "rib" and not set(chosen.booms) <= set(self.run.booms)):
+            needed = {"rib": chosen.booms, "ribs": chosen.booms[:1]}.get(chosen.variable, ())
+            if chosen.errors() or not set(needed) <= set(self.run.booms):
                 notes.append(f"the stability criterion {chosen.describe()}")
             elif chosen != self.stability_spec:
                 self.stability_panel.set_spec(chosen)
@@ -1160,6 +1204,35 @@ class MainWindow(QMainWindow):
         self.aniso_map.set_selection(self.selection)
         self._show_selection()
 
+    @staticmethod
+    def _click_mode() -> str:
+        """How a click on a Select button combines, as brushing does: Ctrl adds, Alt removes."""
+        mods = QApplication.keyboardModifiers()
+        if mods & Qt.KeyboardModifier.AltModifier:
+            return "remove"
+        return "add" if mods & Qt.KeyboardModifier.ControlModifier else "replace"
+
+    def select_night(self, mode: str = "replace") -> None:
+        """Brush the run's slots that are as deep into the night as the two boxes ask."""
+        if self.run is None:
+            return
+        slots = nights.night_slots(self.run.period, self.after_sunset.value(), self.before_sunrise.value())
+        if slots.size == 0:
+            self.statusBar().showMessage("no slots are that deep into the night", 6000)
+            return
+        self.set_selection(slots, mode)
+
+    def select_sun(self, mode: str = "replace") -> None:
+        """Brush the run's slots with the sun below (or above) the chosen elevation."""
+        if self.sun_elevation is None:
+            return
+        y, limit = self.sun_elevation.y, self.sun_limit.value()
+        slots = self.sun_elevation.slots[y < limit if self.sun_side.currentText() == "below" else y > limit]
+        if slots.size == 0:
+            self.statusBar().showMessage(f"the sun is never {self.sun_side.currentText()} {limit:g}°", 6000)
+            return
+        self.set_selection(slots, mode)
+
     def _show_selection(self) -> None:
         has = self.selection.size > 0
         self.selection_label.setText(f"selection: {brush.describe(self.selection)}" if has else "")
@@ -1522,4 +1595,5 @@ class MainWindow(QMainWindow):
 def _overlays(run, index, booms):
     """Runs on a worker thread."""
     slots, image = timeline.availability(run, index, booms)
-    return slots, image, timeline.stability(run, index), timeline.night(run, index)
+    return (slots, image, timeline.stability(run, index), timeline.night(run, index),
+            timeline.sun_elevation(run, index))

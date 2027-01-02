@@ -1040,6 +1040,12 @@ compare spectra and τ markers, run Verify on a few real slots, and inspect ACFs
     coordinates, so log axes work).
   - The toolbar's **Brush** toggle (B) makes plain drags brush.
   - Ctrl adds to the selection, Alt removes from it, Esc clears it.
+  - **Select night** (Controls dock; `viewer/nights.py`) brushes the whole period's slots centered
+    at least X h after sunset and Y h before sunrise (0 and 0: all night). It computes sunset and
+    sunrise itself: in runs made before 2026-12-30 the stored `night` flag starts summer nights
+    at 00:00 UTC, before sunset.
+  - **Select sun** brushes the slots with the stored `sun_elevation` below (or above) a limit;
+    below −18°, the default, is astronomical night.
   - The selection is one set of slots shared by every view (`MainWindow.set_selection`):
     - magenta rings on each visible curve's value at those slots
     - a "sel" row in the whole-period overview, showing where in the year they fall
@@ -1761,6 +1767,24 @@ viewed interval or the whole period like the others.
     (a side of 0 as −x, |x|; log bins in log10 on screen), and a category when its bars overlap
     the band.
   - The result joins the shared selection, like any brush. The brush box is saved in views.
+- **Scatter: power-law hockey-stick fit, 2026-12-30.** Two power laws, exponents b1 and b2, joined sharply at x_b where
+  y = a: the hockey stick of ln y against ln x, always fitted there (positive x and y only). "Double power law" is the
+  smooth version.
+- **Rows missing from reads, fixed 2026-12-30.** pyarrow's `is_null()` skipped the end of tertiary's larger
+  `boom_final` files, so a third of slots' `ribs` and part of `l_buoyant_log`, `prandtl_log`, `kh_log` and `km_log`
+  weren't shown. Filters now use `io.store.is_null`. The files were always complete.
+- **Distributions: skew-normal fit, 2026-12-30.** Azzalini's, with location ξ, scale ω and shape α (0 is a normal).
+- **Distributions: extreme-value fits, 2026-12-30.** The three GEV types, for maxima: Gumbel (I), Fréchet (II) and
+  reversed Weibull (III), the last two with a free lower/upper end. II and III come from one maximum-likelihood GEV
+  fit, whose shape ξ picks the type (ξ > 0 or ξ < 0), so a boom has at most one of them; the note names the booms
+  without a fit.
+- **Scatter: show "all but the selection", 2026-12-30.** Leaves the brushed slots out of what's drawn and of the
+  bins, fits and statistics, as "selection only" keeps just them. A fit made with either is marked "earlier" when the
+  selection changes.
+- **Scatter: bins as points, 2026-12-30.** The displayed bins are drawn as a line, points or both, here and in
+  exported figures.
+- **Scatter: a fit's x limits, 2026-12-30.** "x limits" in x's units (either end may be blank), beside "x percentiles".
+  With both set, both hold; the percentiles are of all the points shown. "show" marks them.
 - **Scatter: "lines only", 2026-12-30.** Beside points and density: the data (and the selection's rings) aren't
   drawn, here or in an exported figure, and can't be lassoed. Lines, fits and statistics are unchanged.
 - **Scatter: bin limits, keeping the zoom, 2026-12-30.**
@@ -1801,7 +1825,8 @@ viewed interval or the whole period like the others.
 - **Stability tab (Controls):** chooses how stability is classified for every view that uses
   it: the band, the Distributions, Profiles, Scatter, Spectra and Anisotropy tabs' class
   choices, and Find's `stability`.
-  - **Criterion:** Ri_b between any two booms, or ζ = z/L at one boom (with its variant).
+  - **Criterion:** Ri_b between any two booms, Ri_bs at one boom above boom 1 (added 2026-12-30), or ζ = z/L at one
+    boom (with its variant). Ri_bs starts with Ri_b's default boundaries, only a starting point.
   - **Classes:** the five classes, split by four editable boundaries. Each class runs from its
     lower boundary (included) to the next (excluded).
   - **Default:** the run's own `post.stability`, converted where its classes are the five

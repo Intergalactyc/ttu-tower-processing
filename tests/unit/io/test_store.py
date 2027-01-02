@@ -1,6 +1,8 @@
 import json
 
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 
 from ttu_tower import schema
 from ttu_tower.io import store
@@ -76,3 +78,10 @@ def test_read_paths_reads_only_the_given_fragments(tmp_path):
 
 def test_read_paths_empty_list(tmp_path):
     assert store.read_paths([], columns=["boom"]).empty
+
+
+def test_is_null_reads_a_row_group_that_is_null_throughout(tmp_path):
+    # pyarrow's own is_null skips the second group: a dictionary with no values there
+    df = pd.DataFrame({"stat": pd.Categorical(["mean", None, None, None]), "value": [1.0, 2.0, 3.0, 4.0]})
+    pq.write_table(pa.Table.from_pandas(df, preserve_index=False), tmp_path / "a.parquet", row_group_size=2)
+    assert store.read_table(tmp_path, filter=store.is_null("stat"))["value"].tolist() == [2.0, 3.0, 4.0]

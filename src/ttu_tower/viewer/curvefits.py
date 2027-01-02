@@ -37,9 +37,9 @@ class FitResult:
 
 @dataclass(frozen=True)
 class FitOptions:
-    lim_x: tuple[float, float] | None = None  # data limits (before percentiles)
+    lim_x: tuple[float, float] | None = None  # data limits
     lim_y: tuple[float, float] | None = None
-    pct_x: tuple[float, float] | None = None  # percentile limits
+    pct_x: tuple[float, float] | None = None  # percentile limits, of all the points given; with data limits, both hold
     pct_y: tuple[float, float] | None = None
     bin_count: int | None = None  # fit to binned centres instead of the raw points
     bin_width: float | None = None  # or bins this wide in x's units, edges at its multiples (then bin_count is unused)
@@ -107,11 +107,13 @@ def prepare(x, y, opts: FitOptions) -> tuple[np.ndarray, np.ndarray]:
     x, y = x[ok], y[ok]
     for lim, pct, axis in ((opts.lim_x, opts.pct_x, 0), (opts.lim_y, opts.pct_y, 1)):
         v = x if axis == 0 else y
-        if pct is not None and v.size:
-            lim = tuple(np.percentile(v, pct))
-        if lim is not None:
-            keep = (v >= lim[0]) & (v <= lim[1])
-            x, y = x[keep], y[keep]
+        if lim is not None and not lim[0] <= lim[1]:
+            raise ValueError(f"the {'xy'[axis]} limits must be numbers, the lower one first")
+        keep = np.ones(v.size, dtype=bool)
+        for ends in (lim, np.percentile(v, pct) if pct is not None and v.size else None):
+            if ends is not None:
+                keep &= (v >= ends[0]) & (v <= ends[1])
+        x, y = x[keep], y[keep]
     if opts.binned:
         x, y = bin_average(x, y, opts.bin_count, opts.bin_method, bin_range=opts.bin_range,
                            min_count=opts.bin_min_count, log=opts.bin_log, width=opts.bin_width, whole=opts.bin_whole)
@@ -342,6 +344,26 @@ def _hockey_stick(x, y, relative=False):
             f"hockey-stick: slopes {b1:.4g} → {b2:.4g} about VT {VT:.4g}, y(0) {a1:.4g}")
 
 
+def _power_hockey_stick(x, y):
+    """Two power laws joined at x_b: x^b1 up to it, x^b2 above it, y = a there. The hockey stick of ln y
+    against ln x (positive x and y).
+    """
+    keep = (x > 0) & (y > 0)
+    if np.unique(x[keep]).size < 4:
+        raise ValueError("fewer than four different x with positive x and y to fit")
+    _, p, _ = _hockey_stick(np.log(x[keep]), np.log(y[keep]))
+    b1, b2 = float(p["b1"]), float(p["b2"])
+    a, xb = float(np.exp(p["a1"] + b1 * p["VT"])), float(np.exp(p["VT"]))
+
+    def func(v):
+        v = np.asarray(v, dtype=float)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return np.where(v > 0, a * (v / xb) ** np.where(v <= xb, b1, b2), np.nan)
+
+    return (func, {"a": a, "b1": b1, "b2": b2, "x_b": xb},
+            f"power-law hockey-stick: x^{b1:.3g} → x^{b2:.3g} at x_b {xb:.4g}, y(x_b) {a:.4g}")
+
+
 def _softplus_model(x, a1, b1, b2, VT, delta):
     return a1 + b1 * x + (b2 - b1) * delta * np.logaddexp(0.0, (x - VT) / delta)
 
@@ -481,6 +503,7 @@ FITS: dict[str, Callable] = {
                                                                                                   relative),
     "hockey-stick": _hockey_stick,
     "smooth hockey-stick": _smooth_hockey_stick,
+    "power-law hockey-stick": _power_hockey_stick,
     "ζ(Ri) (stability parameter)": _sparam_ri,
     ALPHA_RI: _alpha_ri,
 }
@@ -498,7 +521,7 @@ FIT_SETTINGS: dict[str, dict[str, tuple[str, float | None]]] = {
 
 BLANK_FITTED = {"constrained linear", "constrained double linear"}  # a setting left blank is fitted (None)
 
-IN_LN_Y = {"exponential", "double power law"}  # always fitted in ln y
+IN_LN_Y = {"exponential", "double power law", "power-law hockey-stick"}  # always fitted in ln y
 IN_Y = {"ζ(Ri) (stability parameter)", ALPHA_RI}  # always in y: ζ changes sign; α-Ri is fitted in pieces
 
 
@@ -541,6 +564,9 @@ def fit_formula(name: str, params: dict, settings: dict | None = None) -> list[t
     if name == "hockey-stick":
         return [(f"{p['a1']} + {p['b1']}*x", "", p["VT"]),
                 (f"{p['a1']} + {p['b1']}*{p['VT']} + {p['b2']}*(x - {p['VT']})", p["VT"], "")]
+    if name == "power-law hockey-stick":
+        return [(f"{p['a']}*(x/{p['x_b']})^{p['b1']}", "0", p["x_b"]),
+                (f"{p['a']}*(x/{p['x_b']})^{p['b2']}", p["x_b"], "")]
     if name == "ζ(Ri) (stability parameter)":
         return [(f"{p['K']}*x", "", "0"), (f"{p['K']}*x/(1 + {p['B']}*x)", "0", "")]
     if name == ALPHA_RI:

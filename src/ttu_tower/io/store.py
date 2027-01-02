@@ -50,6 +50,15 @@ def read_paths(paths, columns: list[str] | None = None, filter=None) -> pd.DataF
     return dataset.to_table(columns=columns, filter=filter).to_pandas()
 
 
+def is_null(column: str) -> pa_dataset.Expression:
+    """A filter for the rows where the text column `column` is null. Use it, not
+    `field(column).is_null()`: pyarrow (25.0.1) wrongly skips a whole row group for that
+    when the column is a dictionary that is null all through the group, as at the
+    end of a file of over 2**20 rows. The cast keeps it from judging by statistics.
+    """
+    return pa_dataset.field(column).cast(pa.string()).is_null()
+
+
 def write_json_atomic(path: Path, obj) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)

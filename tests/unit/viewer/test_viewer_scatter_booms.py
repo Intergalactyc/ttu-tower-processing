@@ -257,10 +257,11 @@ def test_a_boom_with_no_values_at_all_is_left_out_of_per_boom_fits_and_bins(qtbo
 
 @pytest.mark.parametrize("log_x", [False, True])
 @pytest.mark.parametrize("per_boom", [False, True])
-def test_a_drawn_hockey_stick_turns_at_its_fitted_break_however_long_the_x_span(qtbot, per_boom, log_x):
+@pytest.mark.parametrize("name, at", [("hockey-stick", "VT"), ("power-law hockey-stick", "x_b")])
+def test_a_drawn_hockey_stick_turns_at_its_fitted_break_however_long_the_x_span(qtbot, name, at, per_boom, log_x):
     """x with a long tail: evenly spaced points over its span would straddle the break."""
     x = np.concatenate([np.linspace(1.0, 200.0, 900), np.linspace(300.0, 50_000.0, 100)])
-    y = np.where(x <= 42.0, 3.0 - 0.05 * x, 0.9)
+    y = np.where(x <= 42.0, 3.0 - 0.05 * x if at == "VT" else 0.9 * (x / 42.0) ** -0.5, 0.9)
     slots = np.arange(x.size, dtype=np.int64)
 
     def data(key, v):
@@ -271,14 +272,14 @@ def test_a_drawn_hockey_stick_turns_at_its_fitted_break_however_long_the_x_span(
     view.set_sources([data("a", x), data("b", y)], None)
     view.source[2].setCurrentIndex(view.source[2].findData(HEIGHT))
     view.log_x.setChecked(log_x)
-    view.fit_name.setCurrentIndex(view.fit_name.findData("hockey-stick"))
+    view.fit_name.setCurrentIndex(view.fit_name.findData(name))
     view.fit_per_boom.setChecked(per_boom)
     view.run_fit()
     results = list(view.fit_result.fits.values()) if per_boom else [view.fit_result]
     curves = [line for line in view.drawn_lines if line["x"].size > 100]
     assert len(curves) == len(results) == (2 if per_boom else 1)
     for res, line in zip(results, curves):
-        assert res.params["VT"] == pytest.approx(42.0, rel=1e-3)
+        assert res.params[at] == pytest.approx(42.0, rel=1e-3)
         near = np.linspace(10.0, 100.0, 50)
         assert np.interp(near, line["x"], line["y"]) == pytest.approx(res.func(near), abs=0.02)
 
@@ -393,3 +394,89 @@ def test_lines_only_hides_the_data_but_not_what_is_computed_from_it(binned, tmp_
     figures.save(figures.render(kind, spec, (6, 4)), tmp_path / "scatter.png", dpi=60)
     binned.display.setCurrentIndex(0)
     assert len(scatters()) == 2
+
+
+def test_a_fit_takes_x_limits_beside_its_percentiles(binned):
+    binned.mid.setChecked(False)
+    binned.fit_name.setCurrentIndex(binned.fit_name.findData("linear"))
+
+    def fitted(lo, hi):
+        for edit, text in zip(binned.fit_lim, (lo, hi)):
+            edit.setText(text)
+        binned.run_fit()
+        return binned.fit_result.n
+    assert fitted("", "") == 1001 and fitted("20", "60") == 401 and fitted("90", "") == 101
+    assert "x ≥ 90" in binned.fit_list.item(0).text()
+    fitted("20", "60")
+    binned.pct[1].setValue(50.0)  # of all the points shown: up to 50
+    binned.run_fit()
+    assert binned.fit_result.n == 301
+    binned.lim_show.setChecked(True)
+    assert [v["x"] for v in binned.drawn_vlines] == [20.0, 60.0]
+    binned.fit_lim[0].setText("30")
+    assert [v["x"] for v in binned.drawn_vlines] == [30.0, 60.0] and "earlier" in binned.fit_status.text()
+
+    binned.add_fit()  # each fit has its own
+    binned.fit_lim[1].setText("40")
+    binned.fit_list.setCurrentRow(0)
+    assert [edit.text() for edit in binned.fit_lim] == ["30", "60"]
+    state = view_state.save(binned, binned.STATE_FIELDS)
+    binned.set_fits([])
+    assert [edit.text() for edit in binned.fit_lim] == ["", ""]
+    view_state.restore(binned, state, binned.STATE_FIELDS)
+    assert [e.spec.lim for e in binned.fits] == [("30", "60"), ("30", "40")]
+
+
+@pytest.mark.parametrize("lo, hi", [("60", "20"), ("x", "")])
+def test_unusable_x_limits_fail_the_fit_and_say_why(binned, lo, hi):
+    binned.fit_name.setCurrentIndex(binned.fit_name.findData("linear"))
+    binned.fit_lim[0].setText(lo)
+    binned.fit_lim[1].setText(hi)
+    binned.run_fit()
+    assert binned.fit_result is None and "x limits must be numbers" in binned.fit_status.text()
+
+
+def test_the_bins_can_be_drawn_as_points(binned, tmp_path):
+    def bins():
+        item, = [i for i in binned.plot.getPlotItem().items if isinstance(i, pg.PlotDataItem)]
+        return item.opts["pen"] is not None, item.opts["symbol"] is not None, item.getData()[0]
+    line = bins()
+    assert line[:2] == (True, False)
+    for style_name, want in (("points", (False, True)), ("line + points", (True, True))):
+        binned.mid_style.setCurrentIndex(binned.mid_style.findData(style_name))
+        got = bins()
+        assert got[:2] == want and np.array_equal(got[2], line[2])
+        kind, spec = binned.figure_spec()
+        ax = figures.render(kind, spec, (6, 4)).axes[0]
+        assert (ax.lines[0].get_linestyle() != "None", ax.lines[0].get_marker() == "o") == want
+    state = view_state.save(binned, binned.STATE_FIELDS)
+    binned.mid_style.setCurrentIndex(0)
+    view_state.restore(binned, state, binned.STATE_FIELDS)
+    assert binned.mid_style.currentData() == "line + points"
+
+
+def test_all_but_the_selection_leaves_it_out_of_the_bins_and_fits(binned):
+    def show(what):
+        binned.points_shown.setCurrentIndex(binned.points_shown.findData(what))
+    show("unselected")
+    assert binned._shown()[0].size == 1001  # nothing brushed: every slot
+    binned.mid_bins.setValue(4)
+    binned.y[:400] += 500.0  # outliers below x = 40, then brushed away
+    binned.set_selection(np.arange(400))
+    slots, x, y = binned._shown()
+    assert slots.min() == 400 and slots.size == 601
+    line, = binned.drawn_lines
+    assert line["x"].min() > 40.0 and line["y"] == pytest.approx(line["x"] + 1, abs=0.11)
+    assert binned.stats.text().startswith("N 601")
+
+    binned.fit_name.setCurrentIndex(binned.fit_name.findData("linear"))
+    binned.fit_shown_bins.setChecked(False)
+    binned.run_fit()
+    assert binned.fit_result.n == 601 and "earlier" not in binned.fit_status.text()
+    binned.set_selection(np.arange(1, 401))  # as many slots, but others
+    assert "earlier" in binned.fit_status.text()
+    show("selected")
+    assert np.array_equal(binned._shown()[0], np.arange(1, 401))
+    show("unselected")
+    binned.set_selection(np.arange(1001))
+    assert "outside the selection" in binned.stats.text()

@@ -9,7 +9,8 @@ from PySide6.QtCore import Qt  # noqa: E402
 import pyqtgraph as pg  # noqa: E402
 
 from ttu_tower.constants import HEIGHTS  # noqa: E402
-from ttu_tower.viewer import curvefits, figures  # noqa: E402
+from ttu_tower.io.store import read_table  # noqa: E402
+from ttu_tower.viewer import curvefits, figures, nights  # noqa: E402
 from ttu_tower.viewer.run import RunHandle  # noqa: E402
 from ttu_tower.viewer.timeaxis import slot_to_unix  # noqa: E402
 from ttu_tower.viewer.ui import view_state  # noqa: E402
@@ -345,7 +346,7 @@ def test_distribution_bins_can_be_counted_and_ranged(window, qtbot):
     assert dist._edges[0] == pytest.approx(auto[0])
 
 
-def test_stability_can_be_classified_by_another_pair_or_by_zeta(window, qtbot, full_run):
+def test_stability_can_be_classified_by_another_pair_ribs_or_zeta(window, qtbot, full_run):
     from ttu_tower.viewer import stability as criteria
     panel = window.stability_panel
     assert window.stability_spec is None and "the run's own" in panel.in_use.text()
@@ -368,8 +369,20 @@ def test_stability_can_be_classified_by_another_pair_or_by_zeta(window, qtbot, f
                     index=curve.slots[np.isfinite(curve.y)])
     assert got.equals(expected.loc[got.index]) and len(got) == len(expected)
 
-    panel.variable.setCurrentIndex(panel.variable.findData("zeta"))
+    panel.variable.setCurrentIndex(panel.variable.findData("ribs"))  # still at boom 1, where it's undefined
+    assert not panel.errors.isHidden() and panel.boom_b.isHidden() and panel.variant.isHidden()
     panel.boom_a.setCurrentIndex(panel.boom_a.findData(2))
+    ribs = panel.spec()
+    assert panel.errors.isHidden() and ribs.variable == "ribs" and ribs.edges == criteria.RIB_EDGES
+    qtbot.waitUntil(classified(ribs), timeout=60_000)
+    qtbot.waitUntil(lambda: "Ri_bs at b2" in window.stability_band.legend.text(), timeout=60_000)
+    values = criteria.values(window.index, ribs)
+    stored = read_table(full_run.run_dir / "tertiary" / "data" / "boom_final")
+    stored = stored[(stored["variable"].astype(str) == "ribs") & (stored["boom"] == 2)].set_index("slot")["value"]
+    pd.testing.assert_series_equal(values, stored.sort_index(), check_names=False, check_index_type=False)
+    assert np.isfinite(values).any() and np.isfinite(window.stability[0].y).sum() == np.isfinite(values).sum()
+
+    panel.variable.setCurrentIndex(panel.variable.findData("zeta"))
     zeta = panel.spec()
     assert zeta.variable == "zeta" and zeta.edges == criteria.ZETA_EDGES and zeta.booms[0] == 2
     qtbot.waitUntil(classified(zeta), timeout=60_000)
@@ -432,6 +445,17 @@ def test_histograms_take_a_distribution_fit(window, qtbot):
     qtbot.waitUntil(lambda: bool(dist.fits) and _idle(window) and "σ (fit)" in [
         dist.table.horizontalHeaderItem(j).text() for j in range(dist.table.columnCount())], timeout=60_000)
     assert all(f is not None and f.name == "Rayleigh" for f in dist.fits.values())
+    dist.fit_box.setCurrentIndex(dist.fit_box.findData("skew-normal"))
+    qtbot.waitUntil(lambda: bool(dist.fits) and _idle(window), timeout=60_000)
+    assert all(f is not None and f.name == "skew-normal" for f in dist.fits.values())
+    fitted = {}
+    for name in ("Fréchet (GEV II)", "reversed Weibull (GEV III)"):
+        dist.fit_box.setCurrentIndex(dist.fit_box.findData(name))
+        qtbot.waitUntil(lambda: bool(dist.fits) and _idle(window), timeout=60_000)
+        fitted[name] = {m for m, f in dist.fits.items() if f is not None}
+        assert dist.note.isHidden() == (len(fitted[name]) == len(dist.fits))  # says which booms have none, and why
+        assert dist.note.isHidden() or dist.note.text().startswith(f"no {name} fit for ")
+    assert not set.intersection(*fitted.values())
     dist.fit_box.setCurrentIndex(dist.fit_box.findData("beta"))  # wind speeds aren't between 0 and 1
     assert not dist.fits and dist.note.text() == "beta needs every value between 0 and 1"
     assert not dist.note.isHidden()
@@ -1781,3 +1805,33 @@ def test_fits_take_the_displayed_bins_and_score_alike_with_the_overlay(window, q
     scatter.run_fit()
     qtbot.waitUntil(lambda: "earlier" not in scatter.fit_status.text() and not scatter._fitting, timeout=60_000)
     assert scatter.fit_result.n == scatter._shown()[0].size
+
+
+def test_select_night_brushes_the_slots_within_the_margins(window):
+    window.night_select.click()
+    whole = window.selection
+    assert np.array_equal(whole, nights.night_slots(window.run.period)) and whole.size
+    window.after_sunset.setValue(14.0)
+    window.before_sunrise.setValue(14.0)
+    window.night_select.click()  # no night is that long: the selection stays
+    assert np.array_equal(window.selection, whole)
+    window.after_sunset.setValue(0.0)
+    window.before_sunrise.setValue(0.0)
+    window.select_night("remove")
+    assert window.selection.size == 0
+
+
+def test_select_sun_brushes_the_slots_below_or_above_an_elevation(window):
+    sun = window.sun_elevation
+    assert window.sun_select.isEnabled() and window.sun_limit.value() == -18.0
+    limit = round(float(np.median(sun.y)), 1)
+    window.sun_limit.setValue(limit)
+    window.sun_select.click()
+    below = window.selection
+    assert below.size and np.array_equal(below, np.sort(sun.slots[sun.y < limit]))
+    window.sun_side.setCurrentText("above")
+    window.select_sun("add")
+    assert np.array_equal(window.selection, np.sort(sun.slots[sun.y != limit]))
+    window.sun_limit.setValue(90.0)
+    window.select_sun()  # never: the selection stays
+    assert window.selection.size > below.size

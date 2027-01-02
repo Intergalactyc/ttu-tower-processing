@@ -1,5 +1,5 @@
 """The Stability controls: which variable classifies stability (Ri_b between
-two booms, or ζ at one boom), the four boundaries between the five classes,
+two booms, or Ri_bs or ζ at one boom), the four boundaries between the five classes,
 and how many slots each class gets. Every view that uses stability follows.
 Schemes can be saved under a name and loaded again, on any run.
 """
@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
 )
 
 from ttu_tower.constants import BOOMS, HEIGHTS
-from ttu_tower.viewer.stability import NAMES, VARIABLES, ZETA_EDGES, SchemeStore, StabilitySpec
+from ttu_tower.viewer.stability import NAMES, RIB_EDGES, VARIABLES, ZETA_EDGES, SchemeStore, StabilitySpec
 from ttu_tower.viewer.ui import style, tables, variant_combo
 
 
@@ -105,7 +105,7 @@ class StabilityPanel(QWidget):
         layout.addWidget(self.counts)
         layout.addStretch(1)
 
-        self._edges_for = {"rib": (-0.05, -0.01, 0.01, 0.1), "zeta": ZETA_EDGES}  # the last used, per variable
+        self._edges_for = {"rib": RIB_EDGES, "ribs": RIB_EDGES, "zeta": ZETA_EDGES}  # the last used, per variable
         self._quiet = False
         self.variable.currentIndexChanged.connect(self._on_variable)
         for w in (self.boom_a, self.boom_b, self.variant):
@@ -127,13 +127,13 @@ class StabilityPanel(QWidget):
         self._emit()
 
     def _show_variable(self) -> None:
-        rib = self.variable.currentData() == "rib"
+        rib, zeta = (self.variable.currentData() == v for v in ("rib", "zeta"))
         self.boom_label.setText("between" if rib else "at")
         self.and_label.setVisible(rib)
         self.boom_b.setVisible(rib)
-        self.variant.setVisible(not rib)
+        self.variant.setVisible(zeta)
         for spin in self.edges:
-            spin.setSingleStep(0.01 if rib else 0.05)
+            spin.setSingleStep(0.05 if zeta else 0.01)
 
     def _set_edges(self, edges) -> None:
         for spin, v in zip(self.edges, edges):
@@ -244,6 +244,10 @@ class StabilityPanel(QWidget):
             return
         curve, names = stability
         finite = np.isfinite(curve.y)
+        if not finite.any():
+            self.errors.setText("no slot has a value to classify by" + (
+                ": a run whose tertiary stage predates Ri_bs has none" if self.variable.currentData() == "ribs" else ""))
+            self.errors.show()
         n = np.bincount(curve.y[finite].astype(int), minlength=len(names))
         frame = pd.DataFrame({"slots": n, "%": 100.0 * n / max(int(finite.sum()), 1)}, index=list(names))
         tables.fill(self.counts, frame, index=True, fmt=lambda col, v: f"{v:.1f}" if col == "%" else None)
